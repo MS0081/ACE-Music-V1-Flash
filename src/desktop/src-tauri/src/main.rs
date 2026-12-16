@@ -345,12 +345,18 @@ fn require_launcher(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
         }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    // Never register the installer plugin before M1-Music's signing key is ready.
+    let builder = if acemusic::update::READY {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+    builder
         // The plugin's own link script would hand a target="_blank" click to IPC, which the
         // served music page may not use (it has no IPC permissions), so the click was dropped.
         // Without it the click reaches on_navigation below, which opens the system browser.

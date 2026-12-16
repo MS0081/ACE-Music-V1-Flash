@@ -1,37 +1,26 @@
-//! Whether a newer release is published, for the command line, the service and the desktop.
+//! Whether a newer M1-Music release is published, for the CLI, service and desktop.
 //!
-//! The release holds `latest.json`, the manifest the desktop's updater installs from
-//! (`src/tools/write_update_manifest.py`); its `version` is the newest release. A release
-//! published before the manifest existed is found through GitHub's latest-release API.
-//! The request carries nothing about this computer, and `check_updates: false` in the
-//! settings file stops the automatic checks. `auto_download_updates: true` lets the desktop
+//! The product release must have its own `latest.json` manifest. A missing manifest
+//! is not a release: never fall back to repository metadata.
+//! The unconfigured signing channel never contacts a release server. Once activated,
+//! `m1_check_updates: true` in the settings opts in to automatic checks. `m1_auto_download_updates: true` lets the desktop
 //! client download a release it finds by itself and install it when nothing is generating
 //! or when it quits; it is off unless the user turns it on.
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 
-/// The repository releases are published in.
-pub const REPOSITORY: &str = "ACE-Music/ACE-Music-V1-Flash";
-/// The settings field that turns the check at start on (missing: on) or off.
-pub const AUTO: &str = "check_updates";
-/// The settings field that lets the desktop client download a new release by itself
-/// (missing: off).
-pub const AUTO_DOWNLOAD: &str = "auto_download_updates";
-/// The settings field naming a version the user chose to skip.
-pub const SKIPPED: &str = "skipped_update";
+pub use crate::update_channel::{AUTO, AUTO_DOWNLOAD, DISABLED_REASON, READY, REPOSITORY, SKIPPED};
 /// This program's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
-/// Where the manifest is read: `ACEMUSIC_UPDATE_URL` when set (a test server, a mirror),
-/// else the latest release's `latest.json`.
+/// A single product-owned channel; runtime environment variables cannot redirect it.
 pub fn manifest_url() -> String {
-    std::env::var("ACEMUSIC_UPDATE_URL")
-        .ok()
-        .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!("https://github.com/{REPOSITORY}/releases/latest/download/latest.json")
-        })
+    crate::update_channel::MANIFEST_URL.to_owned()
+}
+
+pub fn ensure_ready() -> Result<()> {
+    crate::update_channel::require_ready().map_err(|reason| anyhow::anyhow!("{reason}"))
 }
 
 /// The page of a release, for people who install by hand.
@@ -42,14 +31,14 @@ pub fn release_page(version: &str) -> String {
     )
 }
 
-/// Whether the automatic check is on: it is unless the settings turn it off.
+/// Checks require a configured channel and explicit opt-in.
 pub fn automatic(settings: &Value) -> bool {
-    settings[AUTO] != false
+    crate::update_channel::enabled(settings[AUTO] == true)
 }
 
 /// Whether the desktop client may download a release it finds without asking first.
 pub fn auto_download(settings: &Value) -> bool {
-    settings[AUTO_DOWNLOAD] == true
+    crate::update_channel::enabled(settings[AUTO_DOWNLOAD] == true)
 }
 
 /// The numeric parts of a version ("v0.2.10" is 0, 2, 10). A pre-release suffix
@@ -88,7 +77,7 @@ fn agent() -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .proxy(crate::fetch::proxy())
-        .user_agent(format!("acemusic/{CURRENT}"))
+        .user_agent(format!("m1-music/{CURRENT}"))
         .build()
         .into()
 }
@@ -131,18 +120,12 @@ fn parse(answer: &Value) -> Result<Found> {
     Ok(Found { version, notes })
 }
 
-/// Ask which version is the newest: the manifest, else (when the release has none) GitHub's
-/// latest release. A failure says why; nothing is retried.
+/// Ask only the product release manifest. A failure says why; nothing is retried.
 pub fn latest() -> Result<Found> {
+    ensure_ready()?;
     let url = manifest_url();
-    if let Some(manifest) = read_json(&url)? {
-        return parse(&manifest);
-    }
-    if std::env::var_os("ACEMUSIC_UPDATE_URL").is_some() {
-        bail!("{url} was not found");
-    }
-    let api = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
-    parse(&read_json(&api)?.context("No release is published yet")?)
+    let manifest = read_json(&url)?.context("M1-Music release manifest is not published yet")?;
+    parse(&manifest)
 }
 
 /// The last check this process made, so that pages opened again do not ask again.
@@ -181,6 +164,7 @@ pub fn status() -> Value {
     let settings = crate::settings::read();
     let mut status = json!({
         "current": CURRENT,
+        "configured": READY,
         "auto": automatic(&settings),
         "auto_download": auto_download(&settings),
         "skipped": settings[SKIPPED].as_str(),
@@ -206,12 +190,18 @@ pub fn save_choices(choices: &Value) -> Result<()> {
         match name.as_str() {
             "auto" => {
                 let auto = value.as_bool().context("auto must be true or false")?;
+                if auto {
+                    ensure_ready()?;
+                }
                 saved.insert(AUTO.into(), json!(auto));
             }
             "auto_download" => {
                 let enabled = value
                     .as_bool()
                     .context("auto_download must be true or false")?;
+                if enabled {
+                    ensure_ready()?;
+                }
                 saved.insert(AUTO_DOWNLOAD.into(), json!(enabled));
             }
             "skip" => {
@@ -262,13 +252,14 @@ mod tests {
     }
 
     #[test]
-    fn downloading_by_itself_is_off_unless_turned_on() {
+    fn unconfigured_updates_are_disabled_even_with_existing_settings() {
+        assert!(!automatic(&json!({})));
+        assert!(!automatic(&json!({AUTO: true})));
         assert!(!auto_download(&json!({})));
-        assert!(!auto_download(&json!({AUTO_DOWNLOAD: false})));
-        assert!(!auto_download(&json!({AUTO_DOWNLOAD: "yes"})));
-        assert!(auto_download(&json!({AUTO_DOWNLOAD: true})));
-        // Checking at start stays on by default, downloading does not.
-        assert!(automatic(&json!({})));
+        assert!(!auto_download(&json!({AUTO_DOWNLOAD: true})));
+        assert_eq!(latest().unwrap_err().to_string(), DISABLED_REASON);
+        assert!(save_choices(&json!({"auto": true})).is_err());
+        assert!(save_choices(&json!({"auto_download": true})).is_err());
     }
 
     #[test]

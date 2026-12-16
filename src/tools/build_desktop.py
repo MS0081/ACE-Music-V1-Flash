@@ -65,6 +65,10 @@ def main():
     engine.add_argument("--audiocpp-local", action="store_true", help="Local trials only. Read the separate engine on this machine")
     engine.add_argument("--audiocpp-bundled", action="store_true", help="Include the compressed engine for CI trials")
     args = parser.parse_args()
+    if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
+        base = json.loads((ROOT / "src/desktop/src-tauri/tauri.conf.json").read_text())
+        if not base["plugins"]["updater"]["pubkey"]:
+            parser.error("M1-Music update signing is not configured; do not use the upstream key")
     target = args.target or subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
     suffix = ".exe" if "windows" in target else ""
     binary = args.cli_binary
@@ -133,9 +137,6 @@ def main():
         if "apple-darwin" in target and bundles and "app" not in bundles.split(","):
             # macOS updates replace the .app, so it is archived beside the .dmg.
             bundles = "app," + bundles
-    if args.debug:
-        # A debug client may read a test manifest from http://localhost (ACEMUSIC_UPDATE_URL).
-        config["plugins"] = {"updater": {"dangerousInsecureTransportProtocol": True}}
     if bundles:
         command.extend(["--bundles", bundles])
     windows = {}
