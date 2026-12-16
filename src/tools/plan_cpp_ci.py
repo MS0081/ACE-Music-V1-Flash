@@ -56,12 +56,12 @@ def native_packages(revision):
 
     packages = {}
     for name, config in json.loads(contents(TARGETS)).items():
+        # Only Apple Silicon Metal belongs to the M1 product matrix, even
+        # when the comparison base is an older cross-platform upstream tree.
+        if name != "macos-arm64-metal":
+            continue
         inputs = common.copy()
-        if config["os"].startswith("windows-"):
-            inputs.add("src/cpp/ci/windows/action.yml")
-        sdk = config.get("sdk", "")
-        if sdk:
-            inputs.add(f"src/cpp/ci/{sdk}")
+        sdk = ""
         files = {path: tree[path] for path in inputs}
         payload = json.dumps([name, config, files], sort_keys=True).encode()
         key = hashlib.sha256(payload).hexdigest()

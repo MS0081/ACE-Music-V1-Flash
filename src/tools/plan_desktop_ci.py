@@ -7,9 +7,7 @@ import subprocess
 
 
 PLATFORMS = {
-    "macos": ("macos-15", "aarch64-apple-darwin", "dmg", "dmg", "dmg/*.dmg"),
-    "windows": ("windows-latest", "x86_64-pc-windows-msvc", "nsis", "nsis,msi", "nsis/*.exe"),
-    "linux": ("ubuntu-22.04", "x86_64-unknown-linux-gnu", "deb", "deb,rpm,appimage", "deb/*.deb"),
+    "macos": ("macos-26", "aarch64-apple-darwin", "dmg", "dmg", "dmg/*.dmg"),
 }
 PLATFORM_CONFIGS = {f"src/desktop/src-tauri/tauri.{name}.conf.json": name for name in PLATFORMS}
 CHECKS = {"check-cli", "check-desktop"}
@@ -34,17 +32,23 @@ def affected_tasks(paths, platform):
         if path in SHARED_LAUNCHER:
             tasks.update(CHECKS)
         elif path.startswith(("src/desktop/launcher/", "src/tests/web/")):
-            if platform == "linux":
-                tasks.add("check-desktop")
+            tasks.add("check-desktop")
         elif path == "src/crates/acemusic/src/daemon/windows_job.rs":
-            if platform == "windows":
-                tasks.update(CHECKS)
+            # Historical non-Mac paths cannot schedule a product build.
+            continue
+        elif path in {"src/desktop/src-tauri/tauri.linux.conf.json", "src/desktop/src-tauri/tauri.windows.conf.json", "src/tools/install.ps1"}:
+            continue
         elif path in PLATFORM_CONFIGS:
             if platform == PLATFORM_CONFIGS[path]:
                 tasks.update({"check-desktop", "package-desktop"})
         elif path.startswith("src/desktop/src-tauri/src/"):
             tasks.add("check-desktop")
-        elif path.startswith(("src/desktop/", "src/tools/audiocpp/")) or path == "src/tools/build_desktop.py":
+        elif path.startswith(("src/desktop/", "src/tools/audiocpp/")) or path in {
+            "src/tools/build_desktop.py", "src/tools/build_m1_runtime.py",
+            "src/tools/package_m1_dmg.sh", "src/tools/build_m1_icons.sh",
+            "src/tools/generate_m1_music_icons.swift", "src/tests/test_m1_runtime.py",
+            "src/tests/test_desktop_ci.py",
+        }:
             tasks.update({"check-desktop", "package-desktop"})
         elif path.startswith("src/tests/cli/") or path in {
             "src/tools/write_cli_reference.py",
@@ -64,7 +68,7 @@ def affected_tasks(paths, platform):
             tasks.update(CHECKS)
         elif path in {"src/tools/build_native_archive.py", "src/tests/test_native_archive.py"}:
             tasks.add("test-installer")
-        elif path == ("src/tools/install.ps1" if platform == "windows" else "src/tools/install.sh"):
+        elif path == "src/tools/install.sh":
             tasks.add("test-installer")
     return tasks
 
@@ -76,7 +80,7 @@ def build_matrix(event_name, event, ref, paths=()):
     inputs = event.get("inputs", {})
     for platform, (runner, target, default_bundle, all_bundles, installer) in PLATFORMS.items():
         if manual:
-            if inputs.get("platform", "linux") not in {"all", platform}:
+            if inputs.get("platform", "macos") not in {"all", platform}:
                 continue
             product = inputs.get("product", "desktop")
             tasks = set()
@@ -92,13 +96,13 @@ def build_matrix(event_name, event, ref, paths=()):
         if not tasks:
             continue
         full_formats = tagged or inputs.get("full_formats") == "true"
-        offline = platform == "windows" and (tagged or inputs.get("offline_webview") == "true")
+        offline = False
         rows.append(
             {
                 "platform": platform,
                 "os": runner,
                 "target": target,
-                "suffix": ".exe" if platform == "windows" else "",
+                "suffix": "",
                 "tasks": sorted(tasks),
                 "bundles": all_bundles if full_formats else default_bundle,
                 "offline": offline,

@@ -18,16 +18,19 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 
 
-ENGINES = {
-    "aarch64-apple-darwin": ("metal", "metal-arm64"),
-    "x86_64-pc-windows-msvc": ("cpu", "cpu-windows-x64"),
-    "x86_64-unknown-linux-gnu": ("cpu", "cpu-linux-x64"),
-}
+M1_TARGET = "aarch64-apple-darwin"
+ENGINES = {M1_TARGET: ("metal", "metal-arm64")}
+
+
+def require_m1_target(target):
+    if target != M1_TARGET:
+        raise ValueError(f"M1-Music supports only {M1_TARGET}; got {target}")
 
 
 def engine_package(package, output, base_url, target="aarch64-apple-darwin"):
     """Keep discovery offline. Only the signed app chooses the engine URL and digest."""
-    server = package / ("audiocpp_server.exe" if "windows" in target else "audiocpp_server")
+    require_m1_target(target)
+    server = package / "audiocpp_server"
     with server.open("rb") as src:
         digest = hashlib.file_digest(src, "sha256").hexdigest()
     output.mkdir(parents=True, exist_ok=True)
@@ -52,11 +55,12 @@ def engine_package(package, output, base_url, target="aarch64-apple-darwin"):
 
 def m1_bundle_plan(target, bundles, no_bundle=False):
     """Tauri creates the app; the M1 packager supplies the mounted volume icon."""
+    require_m1_target(target)
+    choices = [part.strip() for part in bundles.split(",")] if bundles else ["app", "dmg"]
+    if not set(choices) <= {"app", "dmg", "all"}:
+        raise ValueError("M1-Music supports only app and dmg bundles")
     if no_bundle:
         return None, False
-    if "apple-darwin" not in target:
-        return bundles, False
-    choices = [part.strip() for part in bundles.split(",")] if bundles else ["app", "dmg"]
     if "all" in choices:
         choices = ["app", "dmg"]
     if "dmg" not in choices:
@@ -92,9 +96,7 @@ def main():
     parser.add_argument("--stage-only", action="store_true", help="Prepare the CLI for desktop tests")
     parser.add_argument("--m1-runtime-dir", type=Path, help="Verified Apple Silicon embedded Python stage from build_m1_runtime.py")
     parser.add_argument("--dmg-output", type=Path, help="Optional distinct path for the new M1 DMG (never overwrites)")
-    parser.add_argument("--bundles", help="Comma-separated Tauri formats, e.g. dmg or deb,rpm")
-    parser.add_argument("--online-webview", action="store_true", help="Download missing WebView2 on Windows")
-    parser.add_argument("--windows-sign-command", help="Command that signs the file given as %%1 (Windows)")
+    parser.add_argument("--bundles", help="Apple Silicon bundle formats: app, dmg or all")
     parser.add_argument("--audiocpp-dir", type=Path, help="Stage the pinned model catalog and a separate engine")
     engine = parser.add_mutually_exclusive_group()
     engine.add_argument("--audiocpp-url", help="HTTPS release directory for this build's engine asset")
@@ -106,8 +108,11 @@ def main():
         if not base["plugins"]["updater"]["pubkey"]:
             parser.error("M1-Music update signing is not configured; do not use the upstream key")
     target = args.target or subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
-    suffix = ".exe" if "windows" in target else ""
-    m1_app = target == "aarch64-apple-darwin" and not args.stage_only and not args.no_bundle
+    try:
+        bundles, m1_dmg = m1_bundle_plan(target, args.bundles, args.no_bundle)
+    except ValueError as error:
+        parser.error(str(error))
+    m1_app = not args.stage_only and not args.no_bundle
     if m1_app and not args.m1_runtime_dir:
         parser.error("M1-Music requires --m1-runtime-dir for an installable app. Prepare it with build_m1_runtime.py.")
     if args.m1_runtime_dir and not m1_app:
@@ -124,8 +129,8 @@ def main():
         metadata = json.loads(
             subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT, text=True)
         )
-        binary = Path(metadata["target_directory"]) / target / profile / f"acemusic{suffix}"
-    sidecar = ROOT / "src/desktop/src-tauri/binaries" / f"acemusic-{target}{suffix}"
+        binary = Path(metadata["target_directory"]) / target / profile / "acemusic"
+    sidecar = ROOT / "src/desktop/src-tauri/binaries" / f"acemusic-{target}"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, sidecar)
     if args.stage_only:
@@ -171,7 +176,6 @@ def main():
         config["bundle"] = {"resources": resources}
     elif args.audiocpp_url or args.audiocpp_local or args.audiocpp_bundled:
         parser.error("Specify --audiocpp-dir to prepare the catalog")
-    bundles, m1_dmg = m1_bundle_plan(target, args.bundles, args.no_bundle)
     if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
         # With the updater's signing key, each installer gets a .sig file and macOS an
         # .app.tar.gz, which write_update_manifest.py lists in the release's latest.json.
@@ -182,15 +186,6 @@ def main():
             bundles = "app," + bundles
     if bundles:
         command.extend(["--bundles", bundles])
-    windows = {}
-    if args.online_webview:
-        # Only the CI trial installer overrides the offline distribution default.
-        windows["webviewInstallMode"] = {"type": "downloadBootstrapper"}
-    if args.windows_sign_command:
-        # Tauri runs this for the application, the sidecar and each installer.
-        windows["signCommand"] = args.windows_sign_command
-    if windows:
-        config.setdefault("bundle", {})["windows"] = windows
     if config:
         command.extend(["--config", json.dumps(config)])
     # Pass Cargo's lock requirement through the Tauri CLI to its build invocation.

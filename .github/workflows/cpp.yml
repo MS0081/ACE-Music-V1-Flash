@@ -3,9 +3,8 @@ name: C++ backend packages
 on:
   workflow_call:
   workflow_dispatch:
-  release:
-    types: [published]
   pull_request:
+    branches: [M1-music]
     paths:
       - 'src/cpp/CMakeLists.txt'
       - 'src/cpp/llama.patch'
@@ -18,7 +17,7 @@ on:
       - '.gitattributes'
       - '.github/workflows/cpp.yml'
   push:
-    branches: [main]
+    branches: [M1-music]
     paths:
       - 'src/cpp/CMakeLists.txt'
       - 'src/cpp/llama.patch'
@@ -83,28 +82,6 @@ jobs:
           path: |
             cpp-stage
             cpp-vocab.gguf
-      - uses: ./src/cpp/ci/windows
-        if: runner.os == 'Windows' && steps.native.outputs.cache-hit != 'true'
-      - name: Prepare Linux Vulkan tools
-        if: runner.os == 'Linux' && matrix.sdk != '' && steps.native.outputs.cache-hit != 'true'
-        env:
-          SDK: ${{ matrix.sdk }}
-        run: bash "src/cpp/ci/$SDK"
-      - name: Ensure the Vulkan loader is available for a restored Linux package
-        if: runner.os == 'Linux' && matrix.sdk != '' && steps.native.outputs.cache-hit == 'true'
-        run: |
-          if ! dpkg -s libvulkan1 >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y libvulkan1
-          fi
-      - name: Prepare Windows Vulkan tools or runtime
-        if: runner.os == 'Windows' && matrix.sdk != ''
-        env:
-          SDK: ${{ matrix.sdk }}
-          CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
-        run: |
-          if ($env:CACHE_HIT -ne 'true' -or !(Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) {
-            & "./src/cpp/ci/$env:SDK"
-          }
       - name: Compile the package on a cache miss
         # Keep compiler arguments in src/cpp/ci so changing one invalidates its target's key.
         if: steps.native.outputs.cache-hit != 'true'
@@ -126,21 +103,3 @@ jobs:
           name: acemusic-cpp-${{ matrix.package }}
           path: dist/acemusic-cpp-*
           if-no-files-found: error
-
-  release:
-    needs: build
-    if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: acemusic-cpp-*
-          merge-multiple: true
-          path: packages
-      - name: Attach verified packages to the matching release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --clobber
