@@ -87,6 +87,15 @@ print("PASS M1-Music volume name, both icons, Finder flag, two entries and prese
 CHECK_DMG
 /usr/bin/hdiutil detach "$mount" -quiet
 mounted=0
+# Store the same M1 installer artwork on the unopened DMG's Finder resource
+# fork as well as the mounted volume. The image data itself must not change.
+cp "$volume_icon" "$staging/installer.icns"
+printf 'read '\''icns'\'' (-16455) "installer.icns";\n' > "$staging/installer-icon.r"
+before="$(/usr/bin/shasum -a 256 "$staging/candidate.dmg" | awk '{print $1}')"
+(cd "$staging" && /usr/bin/Rez -append installer-icon.r -o candidate.dmg)
+/usr/bin/SetFile -a C "$staging/candidate.dmg"
+[ "$before" = "$(/usr/bin/shasum -a 256 "$staging/candidate.dmg" | awk '{print $1}')" ]
+/usr/bin/GetFileInfo -a "$staging/candidate.dmg" | grep -q C
 [ ! -e "$output" ] && [ ! -L "$output" ] || exit 1
 mv -n "$staging/candidate.dmg" "$output"
 [ ! -e "$staging/candidate.dmg" ] && [ -f "$output" ]
