@@ -445,19 +445,9 @@ fn dispatch(
             return Ok(reply);
         }
         ("GET", "/api/settings") => app.settings.lock().unwrap().clone(),
-        // Choices of the desktop client, which reads them from the settings file itself.
-        // Saving them does not restart the service.
-        ("GET", "/api/desktop") => {
-            json!({"close_to_tray": acemusic::settings::read()["close_to_tray"] == true})
-        }
-        ("POST", "/api/desktop") => {
-            let close_to_tray = data
-                .get("close_to_tray")
-                .and_then(Value::as_bool)
-                .context("close_to_tray must be true or false")?;
-            acemusic::settings::merge(&json!({ "close_to_tray": close_to_tray }))?;
-            json!({ "close_to_tray": close_to_tray })
-        }
+        // Legacy desktop clients may still query this route. The keep-running
+        // feature is retired: no request or previously saved flag can enable it.
+        ("GET" | "POST", "/api/desktop") => json!({"close_to_tray": false}),
         // Whether a newer release is published (acemusic::update). GET does not ask the
         // network; POST saves `auto` and `skip`, and with `check: true` asks now.
         ("GET", "/api/update") => acemusic::update::status(),

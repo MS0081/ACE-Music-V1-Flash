@@ -117,20 +117,12 @@ between requests; each song does not reinstall dependencies or reload ready mode
 
 ## Desktop controls
 
-- Closing the window stops the service when this client started it, releasing the
-  models' memory, and leaves a service alone that was already running when the client
-  connected (started by the CLI, for example). If the service cannot be stopped, a
-  message says so and the service keeps running.
-- With **Minimize to the tray when closed** (Settings on the music page, shown in the
-  desktop only; saved as `close_to_tray` in `settings.json`), closing the window hides it
-  instead, and the client and the service keep running.
-- The tray icon is always there. A click shows the window; its menu has **Show ACE Music**,
-  **Quit** (the same rule as closing the window without the tray option),
-  **Quit (keep service running)** and **Stop service and quit**.
-- **Close client (keep service running)** closes the app while the detached service
-  remains available to the CLI or browser.
-- **Stop service and quit** calls the existing graceful shutdown command. If shutdown
-  fails, the client stays open and shows the error.
+- Closing the M1-Music window, choosing **Stop service and quit**, or pressing
+  Command-Q stops the service for its own M1-Music data instance and releases model
+  memory before exiting. Other applications and data instances are not stopped.
+  If shutdown cannot be confirmed, the client stays open and displays an error.
+- Clicking the tray icon shows the window. Its menu offers **Stop service and quit**;
+  there is no close-to-tray or keep-service-running exit option.
 - **Reconnect to service** returns to the setup screen and connects or starts again.
 - Audio and score downloads use the native Save As dialog. **Show last saved file**
   reveals the most recent completed download. Failed downloads preserve existing files.
@@ -156,7 +148,7 @@ opens the new version, which prepares its Python environment as for any upgrade.
   finds and verifies its signature in the background, then offers **Restart and Install
   Now** or **Install When I Quit**. While a song is being generated or waits in the queue
   the dialog says so, since installing stops the service; a release left for later is
-  installed when the client quits. If you quit and keep the app’s own service running, installation waits for a later check.
+  installed when the client quits after successful service shutdown.
 - A skipped version (`skipped_update`) is not offered at start again; asking from the menu
   offers it.
 - The request is an anonymous GET of the manifest; nothing about the computer is sent.

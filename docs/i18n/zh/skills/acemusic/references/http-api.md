@@ -29,8 +29,8 @@
 | `GET /api/models/installed` | 在本机检查当前模型目录。`flash`、`step10` 和 `yue2` 返回是否可用。`step15` 列出已安装的 `[LM, DiT, VAE]` 组合。 |
 | `GET /api/settings` | `models`、`audio`：当前使用的文件夹 |
 | `POST /api/settings` `{"models": DIR, "audio": DIR, "launch": {...}}` | 保存文件夹设置，并使用这些文件夹重启服务（202）。`launch` 为可选项，省略时保留已保存的启动配置：`{"mode": "auto"}` 使用为 GPU 选择的配置；`{"mode": "manual", ...}` 可包含 `precision`、`staged`、`low_vram`、`split_vocab`、`decoder_half` 中的任意选项。未知字段或错误类型会被拒绝。`GET /api/launch` 返回推荐配置和实际应用的配置。 |
-| `GET /api/desktop` | `close_to_tray`：关闭桌面窗口时的行为 |
-| `POST /api/desktop` `{"close_to_tray": BOOL}` | 将该选项保存到设置文件；不会重启服务 |
+| `GET /api/desktop` | 旧版兼容：固定返回 `{"close_to_tray": false}` |
+| `POST /api/desktop` `{"close_to_tray": BOOL}` | 已废弃选项，固定返回 false，不保存设置 |
 | `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | 以另一种精度重新加载语言模型（仅限 MLX 后端；202） |
 
 <a id="performance-profile"></a>

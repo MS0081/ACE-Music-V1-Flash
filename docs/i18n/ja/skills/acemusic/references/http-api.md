@@ -27,8 +27,8 @@ Web ページと `acemusic` コマンドは、このサービス（`acemusic ser
 | `GET /api/models/installed` | 使用中のモデルフォルダーをローカルで確認します。`flash`、`step10`、`yue2` は利用の可否を示し、`step15` はインストール済みの `[LM, DiT, VAE]` の組み合わせを返します。 |
 | `GET /api/settings` | `models`、`audio`：使用中のフォルダーです。 |
 | `POST /api/settings` `{"models": DIR, "audio": DIR, "launch": {...}}` | フォルダーを保存し、そのフォルダーを使ってサービスを再起動します（202）。`launch` は省略可能で、省略すると保存済みの起動設定を維持します。GPU に合わせて選ばれた構成を使う場合は `{"mode": "auto"}`、手動で指定する場合は `{"mode": "manual", ...}` に `precision`、`staged`、`low_vram`、`split_vocab`、`decoder_half` の任意の項目を追加します。不明なフィールドや型が正しくない値は拒否されます。`GET /api/launch` で推奨構成と実際に適用された構成を確認できます。 |
-| `GET /api/desktop` | `close_to_tray`：デスクトップウィンドウを閉じたときの動作です。 |
-| `POST /api/desktop` `{"close_to_tray": BOOL}` | 設定ファイルに保存します。サービスは再起動しません。 |
+| `GET /api/desktop` | 旧 API 互換：常に `{"close_to_tray": false}` |
+| `POST /api/desktop` `{"close_to_tray": BOOL}` | 廃止済み設定。常に false を返し、保存しません。 |
 | `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | 言語モデルを別の精度で再読み込みします（MLX バックエンドのみ、202）。 |
 
 <a id="performance-profile"></a>

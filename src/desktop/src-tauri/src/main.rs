@@ -86,8 +86,7 @@ fn set_language(
 /// The application menu and the tray menu, in the given labels. Their item ids stay the same,
 /// so rebuilding them for another language keeps the handlers in `on_menu_event`.
 fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Result<()> {
-    let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", &labels["close"], true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, Some("CmdOrCtrl+Q"))?;
     let reconnect = MenuItem::with_id(app, "reconnect", &labels["reconnect"], true, None::<&str>)?;
     let reveal = MenuItem::with_id(app, "reveal", &labels["reveal"], true, None::<&str>)?;
     let setup = MenuItem::with_id(app, "setup", &labels["setup"], true, None::<&str>)?;
@@ -102,7 +101,7 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
         app,
         "ACE Music",
         true,
-        &[&updates, &setup, &reconnect, &reveal, &stop, &quit],
+        &[&updates, &setup, &reconnect, &reveal, &stop],
     )?;
     // Native Edit items supply the standard macOS copy/paste shortcuts.
     let edit = Submenu::with_items(
@@ -133,8 +132,6 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
                 None::<&str>,
             )?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "leave", &labels["quit"], true, None::<&str>)?,
-            &MenuItem::with_id(app, "tray-quit", &labels["keep"], true, None::<&str>)?,
             &MenuItem::with_id(app, "tray-stop", &labels["stop"], true, None::<&str>)?,
         ],
     )?;
@@ -191,37 +188,29 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// Quit the client. The service goes with it when this client started it; a service that
-/// was already running when the client connected belongs to whoever started it.
+/// All normal exit paths stop the M1-Music service before quitting. On error
+/// keep the client open so the user can retry instead of leaving a silent daemon.
 fn leave(app: &AppHandle) {
     let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());
-    if !launcher.owns_service() {
-        app.exit(0);
+    if !launcher.begin_exit() {
         return;
     }
-    // Shutdown takes a few seconds and releases the models' memory; the window is gone
-    // meanwhile.
+    app.state::<Arc<models::Downloads>>().stop();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
     let app = app.clone();
-    std::thread::spawn(move || {
-        if let Err(error) = launcher.stop() {
+    std::thread::spawn(move || match launcher.stop_for_exit() {
+        Ok(()) => app.exit(0),
+        Err(error) => {
+            launcher.cancel_exit();
+            show_window(&app);
             let text = app
                 .state::<Current>()
-                .text("stop_failed_running", &format!("{error:#}"));
-            app.dialog()
-                .message(text)
-                .title("ACE Music")
-                .blocking_show();
+                .text("stop_failed", &format!("{error:#}"));
+            app.dialog().message(text).title("M1-Music").blocking_show();
         }
-        app.exit(0);
     });
-}
-
-/// "Minimize to the tray when closed", chosen in the music page's settings.
-fn close_to_tray() -> bool {
-    acemusic::settings::read()["close_to_tray"] == true
 }
 
 /// The computer, the recommended configuration and what is saved, for the setup page.
@@ -370,12 +359,7 @@ fn main() {
                 // On macOS, destroying the last window can leave an invisible
                 // single-instance app: the window is hidden or the client exits.
                 api.prevent_close();
-                if close_to_tray() {
-                    // The client and the service stay; the tray icon brings the window back.
-                    let _ = window.hide();
-                } else {
-                    leave(window.app_handle());
-                }
+                leave(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -538,32 +522,23 @@ fn main() {
                 show_window(app);
                 update::check(app, update::Trigger::Asked);
             }
-            "leave" => leave(app),
-            "quit" | "tray-quit" => app.exit(0),
-            "stop" | "tray-stop" => {
-                let app = app.clone();
-                let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());
-                std::thread::spawn(move || match launcher.stop() {
-                    Ok(()) => app.exit(0),
-                    Err(error) => {
-                        let text = app
-                            .state::<Current>()
-                            .text("stop_failed", &format!("{error:#}"));
-                        app.dialog()
-                            .message(text)
-                            .title("ACE Music")
-                            .blocking_show();
-                    }
-                });
-            }
+            "stop" | "tray-stop" => leave(app),
             _ => {}
         })
         .build(tauri::generate_context!())
         .expect("Could not start ACE Music desktop")
         .run(|app, event| {
-            // A release downloaded and left for later is installed as the client quits.
-            if let tauri::RunEvent::Exit = event {
-                update::install_on_exit(app);
+            match event {
+                // Native Quit (e.g. from the Dock) has no explicit exit code.
+                // The programmatic exit after successful cleanup has a code.
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } => {
+                    api.prevent_exit();
+                    leave(app);
+                }
+                tauri::RunEvent::Exit => update::install_on_exit(app),
+                _ => {}
             }
         });
 }

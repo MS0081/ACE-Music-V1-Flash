@@ -478,7 +478,7 @@ curl -s -X POST $ACE/api/library/upload -H 'X-Filename: original.flac' --data-bi
 
 ### `GET /api/desktop` 및 `POST /api/desktop`
 
-`{"close_to_tray": true}`는 데스크톱 창을 닫을 때 트레이로 숨길지 지정합니다. 이 설정을 저장해도 서비스는 재시작되지 않습니다.
+이전 데스크톱 설정 API는 항상 `{"close_to_tray": false}`를 반환합니다. 설정은 저장되지 않으며 M1-Music 종료 후 서비스 유지는 지원하지 않습니다.
 
 ### `GET /api/update`와 `POST /api/update`
 

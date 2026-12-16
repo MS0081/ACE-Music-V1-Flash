@@ -2905,7 +2905,7 @@ $("settings-open").onclick=()=>{
   refreshRuntime();
   showAudioEngines(launchPlan).catch(failure=>error(failure.message));
 };
-// The desktop client opens the page with ?client=desktop; only there is there a tray.
+// The desktop client opens the page with ?client=desktop; only there is there native setup.
 if (new URLSearchParams(location.search).get("client")==="desktop") {
   $("cover-model-command").hidden=true;
   $("cover-model-setup").hidden=false;
@@ -2916,15 +2916,7 @@ if (new URLSearchParams(location.search).get("client")==="desktop") {
     const choice=family==="ace-step-1.0" ? {add:"step10"} : family==="yue2" ? {add:"yue2"} : family==="ace-step-1.5" ? stepRecipe() : {add:"flash"};
     location.assign("/__desktop/setup?"+new URLSearchParams(choice));
   };
-  api("/api/desktop").then((response)=>response.json()).then((desktop)=>{
-    $("close-to-tray").checked=Boolean(desktop.close_to_tray);
-    $("desktop-settings").hidden=false;
-  }).catch(()=>{});
-  // Saved at once: it changes only what closing the window does, not the service.
-  $("close-to-tray").onchange=async(event)=>{
-    try { await api("/api/desktop",{close_to_tray:event.target.checked}); }
-    catch (failure) { event.target.checked=!event.target.checked; $("directories-note").textContent=serverText(failure.message); }
-  };
+  $("desktop-settings").hidden=false;
 }
 $("settings-close").onclick=()=>$("settings-dialog").close();
 

@@ -316,8 +316,7 @@ fn download(app: &AppHandle, update: &Update, shown: bool) -> Result<Vec<u8>, St
 }
 
 /// Normal quit already stops the owned service. If it is still alive at
-/// Exit, the user chose to keep it running or shutdown failed. In either case
-/// defer the installer. Only an explicit restart may initiate a stop here.
+/// Exit, shutdown was not confirmed. Defer the installer. Only an explicit restart may initiate a stop here.
 fn prepare_service(
     owns_service: bool,
     restart: bool,
@@ -417,7 +416,7 @@ mod tests {
     fn exit_never_stops_a_service_to_apply_a_pending_update() {
         use super::prepare_service;
         let unexpected = || panic!("unexpected service stop");
-        // Keep running, ordinary quit after shutdown, and an external service.
+        // Unconfirmed shutdown, ordinary quit after shutdown, and an external service.
         assert!(!prepare_service(true, false, unexpected).unwrap());
         assert!(prepare_service(false, false, unexpected).unwrap());
         assert!(prepare_service(false, true, unexpected).unwrap());

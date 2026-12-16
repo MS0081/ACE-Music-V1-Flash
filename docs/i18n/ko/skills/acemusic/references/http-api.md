@@ -27,8 +27,8 @@
 | `GET /api/models/installed` | 현재 모델 폴더를 로컬에서 확인합니다. `flash`, `step10`, `yue2`는 사용 가능 여부를 나타냅니다. `step15`는 설치된 `[LM, DiT, VAE]` 조합을 반환합니다. |
 | `GET /api/settings` | `models`, `audio`: 사용 중인 폴더 |
 | `POST /api/settings` `{"models": DIR, "audio": DIR, "launch": {...}}` | 폴더를 저장하고 해당 폴더를 사용하도록 서비스를 재시작합니다(202). `launch`는 선택 사항이며, 생략하면 저장된 실행 설정을 유지합니다. GPU에 맞춰 선택한 구성을 사용하려면 `{"mode": "auto"}`를, 직접 설정하려면 `{"mode": "manual", ...}`에 `precision`, `staged`, `low_vram`, `split_vocab`, `decoder_half` 중 필요한 필드를 지정합니다. 알 수 없는 필드나 잘못된 자료형은 거부합니다. `GET /api/launch`는 권장 구성과 실제 적용된 구성을 반환합니다. |
-| `GET /api/desktop` | `close_to_tray`: 데스크톱 창을 닫을 때의 동작 |
-| `POST /api/desktop` `{"close_to_tray": BOOL}` | 설정 파일에 저장합니다. 서비스는 재시작하지 않습니다. |
+| `GET /api/desktop` | 이전 API 호환: 항상 `{"close_to_tray": false}` |
+| `POST /api/desktop` `{"close_to_tray": BOOL}` | 폐기된 설정입니다. 항상 false를 반환하며 저장하지 않습니다. |
 | `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | 다른 정밀도로 언어 모델을 다시 로드합니다(MLX 백엔드만 지원, 202). |
 
 <a id="performance-profile"></a>

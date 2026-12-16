@@ -244,7 +244,7 @@ The songs are files in the audio folder shown in **Settings**. They stay there w
 | --- | --- |
 | **How the models run** | **Use the recommended configuration** follows what was chosen for this computer's graphics card. **Choose my own** lets you pick streamed or staged generation and, with an NVIDIA card, the language model's precision and the memory-saving switches. Staged generation writes the whole song before rendering any audio: it needs less memory, and you hear nothing until the end. |
 | **Folders** | Where the model files are, and where songs are kept |
-| **Desktop** (desktop app only) | **Minimize to the tray when closed** |
+| **Desktop** (desktop app only) | Download and install models |
 | **Service** (browser only) | **Stop the service** |
 
 Saving restarts the service, which loads the models again. It is refused while a song is being generated.
@@ -255,7 +255,7 @@ While ACE Music runs, the models stay in memory so that the next song starts at 
 
 | You use | To stop |
 | --- | --- |
-| The desktop app | Close the window. The app stops the service it started. With **Minimize to the tray when closed** on, use **Stop service and quit** in the tray icon's menu. |
+| The desktop app | Close the window or use **Stop service and quit**. M1-Music stops its own service before exiting. |
 | The page in a browser | **Settings**, then **Stop the service**, and confirm. The page then says **The service has stopped** and can be closed. |
 | A terminal | `acemusic service stop`, or Ctrl-C in the terminal that runs `acemusic serve` |
 
@@ -269,10 +269,8 @@ To use ACE Music again, open the desktop app, or run `acemusic service start` an
 
 | Action | Result |
 | --- | --- |
-| Close the window | Stops the service if this app started it. A service that was already running, started from a terminal for example, is left running. |
-| Close the window with **Minimize to the tray when closed** on | The window hides; the app and the service keep running |
+| Close the window | Stops the M1-Music service for its own data instance, then exits. Other applications and data instances are left alone. |
 | Click the tray icon | Shows the window |
-| Tray menu, **Quit (keep service running)** | Closes the app; the page in a browser and the command keep working |
 | Tray menu, **Stop service and quit** | Shuts down the service, then closes the app |
 | Application menu, **Reconnect to service** | Goes back to the start screen and connects or starts again |
 | Application menu, **Show last saved file** | Shows the last downloaded song or score in the file manager |

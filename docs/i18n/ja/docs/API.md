@@ -480,7 +480,7 @@ curl -s -X POST $ACE/api/library/upload -H 'X-Filename: original.flac' --data-bi
 
 ### `GET /api/desktop` と `POST /api/desktop`
 
-`{"close_to_tray": true}` は、デスクトップウィンドウを閉じたときにトレイに格納するかどうかを指定します。この設定を保存してもサービスは再起動しません。
+旧デスクトップ設定 API は常に `{"close_to_tray": false}` を返します。この設定は保存されず、終了後にサービスを維持することはできません。
 
 ### `GET /api/update` と `POST /api/update`
 

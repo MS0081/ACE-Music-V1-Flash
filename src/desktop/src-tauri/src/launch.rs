@@ -5,9 +5,12 @@ use serde_json::Value;
 use std::{
     path::PathBuf,
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -23,9 +26,10 @@ pub struct Launcher {
     pub progress: Mutex<Progress>,
     pub url: Url,
     pub cli: PathBuf,
-    /// The service this client started, by its process: closing the window stops it. A
-    /// service that was already running when the client connected is left alone.
+    /// The process this launcher started. Normal installed-app exit also checks
+    /// the M1 data-instance identity; the updater retains its own ownership rules.
     pub started: Mutex<Option<u32>>,
+    exiting: AtomicBool,
 }
 
 pub fn service_url(value: &str) -> Result<Url> {
@@ -66,6 +70,7 @@ impl Launcher {
             url,
             cli,
             started: Mutex::new(None),
+            exiting: AtomicBool::new(false),
         })
     }
 
@@ -134,7 +139,7 @@ impl Launcher {
     pub fn start(self: &Arc<Self>) {
         {
             let mut state = self.progress.lock().unwrap();
-            if state.busy {
+            if state.busy || self.exiting.load(Ordering::Acquire) {
                 return;
             }
             *state = Progress {
@@ -185,7 +190,9 @@ impl Launcher {
             let _ = sender.send(result);
         });
         loop {
-            if self.probe()? {
+            // A probe error during startup must not abandon a still-launching CLI.
+            // Its result (or an authenticated listener) settles this operation.
+            if self.probe().unwrap_or(false) {
                 self.mark_started();
                 self.progress.lock().unwrap().ready = true;
                 return Ok(());
@@ -234,7 +241,7 @@ impl Launcher {
     pub fn restart(self: &Arc<Self>) {
         {
             let mut state = self.progress.lock().unwrap();
-            if state.busy {
+            if state.busy || self.exiting.load(Ordering::Acquire) {
                 return;
             }
             *state = Progress {
@@ -256,6 +263,44 @@ impl Launcher {
             }
             launcher.progress.lock().unwrap().busy = false;
         });
+    }
+
+    /// Claim normal exit once, blocking further startup or restart requests.
+    pub fn begin_exit(&self) -> bool {
+        !self.exiting.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn cancel_exit(&self) {
+        self.exiting.store(false, Ordering::Release);
+    }
+
+    fn wait_for_startup(&self, timeout: Duration) -> Result<()> {
+        // A service can be detached by the startup command after the user
+        // clicks close. Wait for that operation to settle before stopping.
+        let deadline = Instant::now() + timeout;
+        while self.progress.lock().unwrap().busy {
+            if Instant::now() >= deadline {
+                bail!("Service startup is still in progress; please try quitting again");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// Stop the installed app's own data instance, including one left running
+    /// by a previous client. Never send shutdown to an unrelated service.
+    pub fn stop_for_exit(&self) -> Result<()> {
+        self.wait_for_startup(Duration::from_secs(60))?;
+        let installed = acemusic::m1_paths::installed();
+        let matching = installed && acemusic::address::is_acemusic(self.url.as_str());
+        let announced_here = installed
+            && acemusic::address::announced()
+                .and_then(|address| service_url(&address).ok())
+                .is_some_and(|url| url == self.url);
+        if stop_on_exit(installed, self.owns_service(), matching, announced_here)? {
+            self.stop()?;
+        }
+        Ok(())
     }
 
     /// Only the updater needs to replace the running Windows executable.
@@ -304,6 +349,23 @@ impl Launcher {
         }
         Ok(())
     }
+}
+
+// A packaged app owns its matching data instance even when an earlier client
+// left it running. A development checkout only owns the service it launched.
+fn stop_on_exit(installed: bool, owned: bool, matching: bool, announced: bool) -> Result<bool> {
+    if !installed {
+        return Ok(owned);
+    }
+    if matching {
+        return Ok(true);
+    }
+    // Do not send a shutdown to an unverified listener; do not silently exit
+    // when a service process for this app is known to be present.
+    if owned || announced {
+        bail!("Could not verify the M1-Music service before shutdown");
+    }
+    Ok(false)
 }
 
 fn stop_detail(stderr: &str) -> String {
@@ -484,6 +546,7 @@ mod tests {
             // If prepare tries setup or launching another service, it must fail.
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
+            exiting: AtomicBool::new(false),
         })
     }
 
@@ -511,6 +574,7 @@ mod tests {
             url: format!("http://{address}/").parse().unwrap(),
             cli,
             started: Mutex::new(None),
+            exiting: AtomicBool::new(false),
         };
         let drain = Duration::from_millis(3600);
         let server = thread::spawn(move || {
@@ -585,8 +649,52 @@ mod tests {
             url: format!("http://{address}/").parse().unwrap(),
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
+            exiting: AtomicBool::new(false),
         };
         assert!(!launcher.probe().unwrap());
+    }
+
+    #[test]
+    fn normal_exit_stops_only_the_matching_packaged_instance() {
+        // A service the old client left behind must also stop.
+        assert!(stop_on_exit(true, false, true, true).unwrap());
+        assert!(stop_on_exit(true, true, true, true).unwrap());
+        // Not listening, unrelated app, or another M1 data instance.
+        assert!(!stop_on_exit(true, false, false, false).unwrap());
+        // An unresponsive announced process must be reported, not abandoned.
+        assert!(stop_on_exit(true, false, false, true).is_err());
+        assert!(stop_on_exit(true, true, false, false).is_err());
+        assert!(!stop_on_exit(false, false, false, false).unwrap());
+        assert!(stop_on_exit(false, true, false, false).unwrap());
+    }
+
+    #[test]
+    fn quitting_is_idempotent_and_blocks_new_startup_and_restart() {
+        let launcher = fixture(r#"{"readiness":"warming"}"#);
+        assert!(launcher.begin_exit());
+        assert!(!launcher.begin_exit());
+        launcher.start();
+        launcher.restart();
+        assert!(!launcher.progress.lock().unwrap().busy);
+        launcher.cancel_exit();
+        assert!(launcher.begin_exit());
+    }
+
+    #[test]
+    fn quitting_waits_for_startup_and_can_retry_after_timeout() {
+        let launcher = fixture(r#"{"readiness":"warming"}"#);
+        launcher.progress.lock().unwrap().busy = true;
+        assert!(launcher.begin_exit());
+        assert!(launcher.wait_for_startup(Duration::from_millis(5)).is_err());
+        launcher.cancel_exit();
+        assert!(launcher.begin_exit());
+        let worker = Arc::clone(&launcher);
+        let settle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            worker.progress.lock().unwrap().busy = false;
+        });
+        launcher.wait_for_startup(Duration::from_secs(1)).unwrap();
+        settle.join().unwrap();
     }
 
     #[test]
