@@ -1008,17 +1008,17 @@ mod tests {
     #[test]
     fn apple_silicon_gets_only_the_order_of_the_stages() {
         let root = models(&["lm", "drafter"]);
-        let mac = |chip: &str| Hardware {
+        let mac = |chip: &str, gib: u64| Hardware {
             os: "macos",
             arch: "aarch64",
-            ram_bytes: Some(16 << 30),
+            ram_bytes: Some(gib << 30),
             unified_memory: true,
             gpus: vec![Gpu {
                 index: 0,
                 vendor: "apple",
                 name: chip.into(),
                 family: Family::Unknown,
-                total_bytes: 16 << 30,
+                total_bytes: gib << 30,
                 free_bytes: None,
                 cuda_uuid: None,
                 driver: None,
@@ -1026,7 +1026,7 @@ mod tests {
             simulated: false,
         };
         let small = decide(
-            &mac("Apple M2"),
+            &mac("Apple M2", 16),
             &Flags::default(),
             &json!({}),
             &root,
@@ -1038,7 +1038,7 @@ mod tests {
             summary(&small.report).contains("Apple M2, 16.0 GiB; language model default, staged")
         );
         let large = decide(
-            &mac("Apple M5 Max"),
+            &mac("Apple M5 Max", 64),
             &Flags::default(),
             &json!({}),
             &root,
@@ -1048,7 +1048,7 @@ mod tests {
         // A saved choice to stream anyway is kept; its other fields mean nothing here.
         let saved =
             json!({"mode": "manual", "staged": false, "low_vram": true, "precision": "int8"});
-        let streamed = decide(&mac("Apple M2"), &Flags::default(), &saved, &root, &|_| {
+        let streamed = decide(&mac("Apple M2", 16), &Flags::default(), &saved, &root, &|_| {
             None
         });
         assert!(
@@ -1059,19 +1059,19 @@ mod tests {
             mlx_bits: Some(16),
             ..Flags::default()
         };
-        let kept = decide(&mac("Apple M2"), &bf16, &json!({}), &root, &|_| None);
+        let kept = decide(&mac("Apple M2", 16), &bf16, &json!({}), &root, &|_| None);
         assert_eq!(argument(&kept, "--bits"), Some("16"));
         assert_eq!(kept.report["applied"]["precision"], "bf16");
         assert!(summary(&kept.report).contains("language model bf16, staged"));
         let given = Flags { bits: true, ..bf16 };
-        let flagged = decide(&mac("Apple M2"), &given, &json!({}), &root, &|_| None);
+        let flagged = decide(&mac("Apple M2", 16), &given, &json!({}), &root, &|_| None);
         assert!(flagged.arguments.is_empty());
         let unknown = Flags {
             mlx_bits: Some(3),
             ..Flags::default()
         };
         assert!(
-            decide(&mac("Apple M2"), &unknown, &json!({}), &root, &|_| None)
+            decide(&mac("Apple M2", 16), &unknown, &json!({}), &root, &|_| None)
                 .arguments
                 .is_empty()
         );
@@ -1092,24 +1092,24 @@ mod tests {
                 ..Flags::default()
             };
             let choose =
-                |flags: &Flags| decide(&mac("Apple M2"), flags, &json!({}), &directory, &|_| None);
+                |flags: &Flags| decide(&mac("Apple M2", 16), flags, &json!({}), &directory, &|_| None);
             assert_eq!(argument(&choose(&flags), "--bits"), Some(expected));
             let off = decide(
-                &mac("Apple M2"),
+                &mac("Apple M2", 16),
                 &flags,
                 &json!({"mode":"off"}),
                 &directory,
                 &|_| None,
             );
             assert_eq!(argument(&off, "--bits"), Some(expected));
-            let env_off = decide(&mac("Apple M2"), &flags, &json!({}), &directory, &|name| {
+            let env_off = decide(&mac("Apple M2", 16), &flags, &json!({}), &directory, &|name| {
                 (name == "ACEMUSIC_AUTO_CONFIG").then(|| "0".into())
             });
             assert_eq!(argument(&env_off, "--bits"), Some(expected));
             flags.bits = true;
             assert_eq!(argument(&choose(&flags), "--bits"), None);
             let explicit = decide(
-                &mac("Apple M2"),
+                &mac("Apple M2", 16),
                 &flags,
                 &json!({"mode":"off"}),
                 &directory,
@@ -1125,7 +1125,7 @@ mod tests {
             ..Flags::default()
         };
         assert!(
-            decide(&mac("Apple M2"), &other, &off, &root, &|_| None)
+            decide(&mac("Apple M2", 16), &other, &off, &root, &|_| None)
                 .arguments
                 .is_empty()
         );
@@ -1134,7 +1134,7 @@ mod tests {
             ..Flags::default()
         };
         assert!(
-            decide(&mac("Apple M2"), &invalid, &off, &root, &|_| None)
+            decide(&mac("Apple M2", 16), &invalid, &off, &root, &|_| None)
                 .arguments
                 .is_empty()
         );

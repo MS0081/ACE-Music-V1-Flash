@@ -921,16 +921,6 @@ def main():
     configure("engine")
     output = protocol_output()
     requests = sys.stdin.buffer
-    if os.name == "nt":
-        # Read the supervisor's requests from a private handle and leave the null device as
-        # standard input. Windows makes every other query of a pipe wait while one thread
-        # reads it, and this thread reads it all the time: the first import of SciPy in a
-        # media thread (its runtime looks at standard input) and the start of any child
-        # Python that inherited the pipe then waited for the supervisor's next request.
-        requests = os.fdopen(os.dup(0), "rb")
-        null = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(null, 0)
-        os.close(null)
     write_lock = Lock()
 
     def publish(message):
@@ -944,28 +934,11 @@ def main():
     # The OS lock prevents a replacement from loading models before an orphan exits.
     args.out.mkdir(parents=True, exist_ok=True)
     engine_lock = (args.out / "engine.lock").open("a+")
-    if os.name == "nt":
-        import msvcrt
+    import fcntl
 
-        engine_lock.seek(0)
-        if not engine_lock.read(1):
-            engine_lock.write("0")
-            engine_lock.flush()
-        engine_lock.seek(0)
-        msvcrt.locking(engine_lock.fileno(), msvcrt.LK_NBLCK, 1)
-        # EOF also covers a supervisor dying before assigning its Windows Job Object.
-        acknowledgement = requests.readline(MAX_MESSAGE + 1)
-        if json.loads(acknowledgement or b"{}").get("op") != "supervised":
-            raise RuntimeError("Rust supervisor exited before executor startup")
-    else:
-        import fcntl
-
-        fcntl.flock(engine_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(engine_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     parent = int(os.environ.get("ACEMUSIC_SUPERVISOR_PID", os.getppid()))
-    # Not on Windows: a virtual environment's python.exe is a launcher, so this process's
-    # parent is that launcher and never the supervisor. The acknowledgement above and the
-    # supervisor's Job Object cover the same case there.
-    if os.name != "nt" and os.getppid() != parent:
+    if os.getppid() != parent:
         raise RuntimeError("Rust supervisor exited before executor startup")
 
     def watch_parent():
@@ -974,8 +947,7 @@ def main():
         # Rust owns our dedicated process group. A killed supervisor cannot run cleanup.
         os.killpg(os.getpgrp(), signal.SIGTERM)
 
-    if os.name != "nt":
-        Thread(target=watch_parent, daemon=True).start()
+    Thread(target=watch_parent, daemon=True).start()
     executor = Executor(args, publish)
     if os.environ.get("ACEMUSIC_DEFER_MODELS") == "1":
         executor.info["readiness"] = "cold"

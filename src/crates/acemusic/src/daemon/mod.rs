@@ -10,8 +10,6 @@ mod profile;
 mod proxy;
 mod store;
 mod web_files;
-#[cfg(windows)]
-mod windows_job;
 
 use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
