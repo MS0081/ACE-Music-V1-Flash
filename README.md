@@ -6,7 +6,7 @@ its own Python 3.13, MLX/Metal, PyTorch MPS and CPU fallback. The current releas
 candidate requires macOS 26.2 or later; release acceptance is still in progress.
 
 Use the M1-Music desktop installer once it has passed acceptance. The developer
-CLI installer \`src/tools/install.sh --archive FILE\` accepts only a local
+CLI installer `src/tools/install.sh --archive FILE` accepts only a local
 archive with its sibling SHA-256 file and does not install Python or models.
 The optional SheetSage2 cover feature is disabled until it is compatible with
 the shared runtime; no separate environment is installed.
