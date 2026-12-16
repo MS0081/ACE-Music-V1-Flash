@@ -69,12 +69,6 @@ fn wanted(request: &Request) -> Result<Wanted> {
         "" => fetch::default_directory(),
         path => PathBuf::from(path),
     };
-    if acemusic::m1_paths::installed() && extra.sheetsage2 && !acemusic::addons::sheet_ready(&root)
-    {
-        anyhow::bail!(
-            "SheetSage2 needs a separate Python environment that is not yet compatible with the embedded Python 3.13. Select an existing prepared folder in cover settings."
-        );
-    }
     let packages = crate::audio_catalog::select(&root, &request.audiocpp)?;
     let audio = audio::select(&root, &request.audiocpp)?;
     let reuse_engine = !request.audiocpp.is_empty()
@@ -277,6 +271,9 @@ impl Downloads {
         let downloads = self.clone();
         std::thread::spawn(move || {
             let result = wanted(&request).and_then(|wanted| {
+                if wanted.extra.sheetsage2 && !acemusic::addons::sheet_runtime_available() {
+                    anyhow::bail!("SheetSage2 is not compatible with the current M1-Music Python 3.13 runtime. Model download is blocked; no separate Python environment will be installed.");
+                }
                 downloads.status.lock().unwrap().path = Some(wanted.root.clone());
                 let mut progress =
                     |state: &Progress| downloads.status.lock().unwrap().progress = state.clone();

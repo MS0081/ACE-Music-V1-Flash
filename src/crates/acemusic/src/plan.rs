@@ -510,17 +510,32 @@ pub fn for_rocm(os: &str, total_bytes: u64, free_bytes: Option<u64>) -> Plan {
 /// conservative recommendations are not measurements of every model on small Macs.
 fn apple_for_memory(chip: &str, total: u64, available: Option<u64>) -> Plan {
     let mut plan = for_apple(chip);
-    if total > 0 && total <= 16 * GIB {
+    if total > 0 {
+        plan.tier = match total / GIB {
+            0..=8 => "Apple silicon · 8 GiB or less",
+            9..=16 => "Apple silicon · 9–16 GiB",
+            17..=24 => "Apple silicon · 17–24 GiB",
+            25..=32 => "Apple silicon · 25–32 GiB",
+            33..=64 => "Apple silicon · 33–64 GiB",
+            _ => "Apple silicon · over 64 GiB",
+        };
+    }
+    if total == 0 || total <= 24 * GIB {
         plan.staged = true;
         plan.basis = Basis::Estimate;
         plan.notes.push(format!(
             "{:.0} GiB unified memory: use staged inference to avoid concurrent model allocations. Actual model fit depends on memory available to M1-Music.",
             total as f64 / GIB as f64
         ));
+        if total == 0 || total <= 8 * GIB {
+            plan.notes.push("This memory capacity is not validated for the full music model; use the smallest available quantized models and short generations.".into());
+        }
     }
-    if let Some(available) = available.filter(|free| *free < 8 * GIB) {
+    if let Some(available) = available.filter(|free| *free < 12 * GIB) {
+        plan.staged = true;
+        plan.basis = Basis::Estimate;
         plan.notes.push(format!(
-            "Only {:.1} GiB of unified memory is currently available; close other applications before model loading.",
+            "About {:.1} GiB of unified memory is currently available (estimated from reclaimable pages); use staged inference and close other applications before model loading.",
             available as f64 / GIB as f64
         ));
     }
@@ -800,7 +815,14 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("currently available"))
         );
+        for gib in [8, 16, 24] {
+            assert!(apple_for_memory("Apple M5 Max", gib * GIB, None).staged);
+        }
+        assert!(!apple_for_memory("Apple M5 Max", 32 * GIB, Some(24 * GIB)).staged);
         assert!(!apple_for_memory("Apple M5 Max", 64 * GIB, None).staged);
+        assert!(apple_for_memory("Apple M5 Max", 64 * GIB, Some(6 * GIB)).staged);
+        assert_ne!(apple_for_memory("Apple M5 Max", 8 * GIB, None).tier,
+                   apple_for_memory("Apple M5 Max", 16 * GIB, None).tier);
     }
 
     #[test]

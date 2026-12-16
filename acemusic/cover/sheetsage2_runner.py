@@ -1,32 +1,17 @@
-"""Run SheetSage2 on one song for a cover, with SheetSage2's own Python.
-
-ACE Music V1 Flash does not import SheetSage2: it runs this file with the Python of the
-environment the user installed SheetSage2 into, so the two sets of dependencies never meet.
-The file uses nothing from this repository.
-
-The SheetSage2 folder holds ``SheetSage2/`` (from ``m-a-p/SheetSage2``) and, when the user
-downloaded it there, ``MERT-v2-FullSong/`` (its encoder, ``m-a-p/MERT-v2-FullSong``);
-otherwise SheetSage2 finds the encoder in the Hugging Face cache.
-
-    python sheetsage2_runner.py --root FOLDER --check
-    python sheetsage2_runner.py --root FOLDER --audio song.mp3 --out DIR
-
-Both write one JSON object to ``--result`` (default: standard output).
+"""Run optional local SheetSage2 models with the M1-Music Python 3.13 interpreter.
+The model folder supplies weights and code, never a Python environment.
 """
 
 import argparse
 import json
-import shutil
-import subprocess
+from importlib.util import find_spec
 import sys
 import time
 from pathlib import Path
 
 
 def device_name(torch):
-    """The GPU when there is one: CUDA, then Apple's Metal; otherwise the CPU."""
-    if torch.cuda.is_available():
-        return "cuda"
+    """Apple Metal when available, otherwise CPU."""
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
@@ -41,45 +26,27 @@ def release_mps_cache(torch, event):
         torch.mps.empty_cache()
 
 
-def enable_musa():
-    """Load Moore Threads' compatibility layer before torch, when it is installed.
-
-    SheetSage2 runs in its own environment, so this file cannot import this repository's
-    helper. The two imports must precede ``import torch``: importing the layer afterwards
-    no longer redirects ``torch.cuda``. Without torch_musa nothing changes.
-    """
-    from importlib.util import find_spec
-    import os
-
-    if find_spec("torch_musa") is None:
-        return
-    try:
-        import torch_musa  # noqa: F401
-
-        os.environ.setdefault("TORCHADA_FORCE_CUDA_AVAILABLE", "1")
-        import torchada  # noqa: F401
-    except Exception:
-        return
+def missing_dependencies():
+    """Provisional dependency check; this does not certify a model version."""
+    if sys.version_info[:2] != (3, 13):
+        return ["Python 3.13"]
+    return [name for name in ("torch", "torchaudio", "transformers", "mir_eval", "pretty_midi", "mido", "soundfile")
+            if find_spec(name) is None]
 
 
-def audio_seconds(path):
-    """Length of the song, read the way SheetSage2 reads audio: FFmpeg through torchaudio.
+def missing_models(model_dir, encoder_dir):
+    return [str(folder.name + "/" + name)
+            for folder, names in ((model_dir, ("config.json", "model.safetensors", "infer.py")),
+                                  (encoder_dir, ("config.json", "model.safetensors")))
+            for name in names if not (folder / name).is_file()]
 
-    ``ffprobe`` is found on the PATH this process was given, which on macOS includes the
-    Homebrew and MacPorts folders even when the app was opened from Finder.
-    """
-    try:
-        import torchaudio
 
-        info = torchaudio.info(str(path), backend="ffmpeg")
-        return info.num_frames / info.sample_rate
-    except Exception:
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
-            capture_output=True,
-            text=True,
-        )
-        return float(probe.stdout.strip())
+def write_result(args, result):
+    text = json.dumps(result, ensure_ascii=False)
+    if args.result:
+        args.result.write_text(text, encoding="utf-8")
+    else:
+        print(text)
 
 
 def main():
@@ -94,19 +61,23 @@ def main():
     model_dir = args.root / "SheetSage2"
     encoder_dir = args.root / "MERT-v2-FullSong"
 
-    enable_musa()
+    missing = missing_dependencies()
+    models = missing_models(model_dir, encoder_dir)
+    if missing or models:
+        if args.check:
+            write_result(args, {"ok": False, "missing": missing + models,
+                                "python": sys.version.split()[0]})
+            return
+        raise RuntimeError("M1-Music shared runtime or local SheetSage2 model incomplete: " + ", ".join(missing + models))
     import torch
     import transformers
     from transformers import AutoModel
 
     if args.check:
-        missing = [
-            name for name in ("config.json", "model.safetensors", "infer.py") if not (model_dir / name).is_file()
-        ]
         result = {
-            "ok": not missing,
-            "missing": [f"SheetSage2/{name}" for name in missing],
-            "encoder": "MERT-v2-FullSong" if (encoder_dir / "model.safetensors").is_file() else "huggingface cache",
+            "ok": True,
+            "missing": [],
+            "encoder": "MERT-v2-FullSong",
             "device": device_name(torch),
             "torch": torch.__version__,
             "transformers": transformers.__version__,
@@ -115,38 +86,28 @@ def main():
     else:
         device = device_name(torch)
         started = time.perf_counter()
-        extra = {"base_model_path": str(encoder_dir)} if (encoder_dir / "model.safetensors").is_file() else {}
+        extra = {"base_model_path": str(encoder_dir), "local_files_only": True}
         model = AutoModel.from_pretrained(str(model_dir), trust_remote_code=True, **extra).eval().to(device)
         loaded = time.perf_counter()
-        source = str(args.audio)
-        kwargs = {}
+        # The library passes FLAC. Use the model's waveform API, not FFmpeg.
+        import soundfile as sf
+        samples, rate = sf.read(str(args.audio), dtype="float32", always_2d=True)
+        source = samples.T
+        duration = len(samples) / rate
+        kwargs = {"sampling_rate": rate}
         if device == "mps":
             kwargs["progress"] = lambda event: release_mps_cache(torch, event)
-        duration = None
-        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")) and (args.root / "ready").is_file():
-            # Flash sends FLAC. The official waveform API also works in GUI
-            # processes that do not have system FFmpeg on PATH.
-            import soundfile as sf
-
-            samples, rate = sf.read(source, dtype="float32", always_2d=True)
-            duration = len(samples) / rate
-            source = samples.T
-            kwargs["sampling_rate"] = rate
         output = model.transcribe(source, output_dir=str(args.out), melody_only=args.melody_only, **kwargs)
         result = {
             "abc": output.get("abc") or "",
             "abc_error": output.get("abc_error"),
             "warnings": output.get("warnings") or [],
             "device": device,
-            "seconds": duration if duration is not None else audio_seconds(args.audio),
+            "seconds": duration,
             "load_seconds": round(loaded - started, 1),
             "transcribe_seconds": round(time.perf_counter() - loaded, 1),
         }
-    text = json.dumps(result, ensure_ascii=False)
-    if args.result:
-        args.result.write_text(text, encoding="utf-8")
-    else:
-        print(text)
+    write_result(args, result)
 
 
 if __name__ == "__main__":

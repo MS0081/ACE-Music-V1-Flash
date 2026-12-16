@@ -436,15 +436,7 @@ fn update(json: bool) -> anyhow::Result<i32> {
         update::CURRENT,
         update::release_page(&found.version)
     );
-    let script = format!(
-        "https://github.com/{}/releases/latest/download",
-        update::REPOSITORY
-    );
-    if cfg!(windows) {
-        println!("Install it with: irm {script}/install.ps1 | iex");
-    } else {
-        println!("Install it with: curl -fsSL {script}/install.sh | sh");
-    }
+    println!("Use the M1-Music macOS installer from the product release page.");
     println!("The desktop client updates itself from its menu: Check for Updates.");
     Ok(0)
 }

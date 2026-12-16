@@ -1,3 +1,5 @@
+> **M1-Music 产品分支（仅 macOS ARM64）：** 正式发行仍在验收中。使用应用内嵌 Python 3.13；以下为上游 ACE 参考文档，Linux、Windows、CUDA、ROCm、MUSA、vLLM 安装与运行命令不适用于本产品。请勿按以下指令安装额外环境。
+
 <p align="center"><img src="../../images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>

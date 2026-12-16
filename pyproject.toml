@@ -97,7 +97,6 @@ acemusic = [
     "backend/step10/*.json",
     "backend/step10/*.txt",
     "backend/pytorch/*.txt",
-    "backend/pytorch/vllm_plugins/*/*",
 ]
 
 [tool.pytest.ini_options]

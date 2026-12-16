@@ -1,3 +1,5 @@
+> **M1-Music 製品ブランチ（macOS ARM64 のみ）：** 正式リリースは検証中です。アプリ内蔵 Python 3.13 を使用します。以下は上流 ACE の参考資料であり、Linux、Windows、CUDA、ROCm、MUSA、vLLM の手順は本製品に適用されません。追加環境をインストールしないでください。
+
 <p align="center"><img src="../../images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>

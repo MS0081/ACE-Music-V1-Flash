@@ -1876,7 +1876,7 @@ async function openTaskModels(requested,preview) {
     if(!matching.length) status.textContent=t("create.missing");
     let previous;
     for (const choice of matching) {
-      const source=choice.model==="audiocpp"?"audio.cpp":"ACE Music";
+      const source=choice.model==="audiocpp"?"audio.cpp":"M1-Music";
       if(previous!==source) {
         const heading=document.createElement("h4");
         heading.textContent=source;
@@ -2113,7 +2113,7 @@ function showModelReadiness(info) {
   showReference();
   showRunningModel(info);
   const kind=info.audio_kind||"music";
-  $("engine-source").textContent=info.model==="audiocpp"?"audio.cpp":"ACE Music";
+  $("engine-source").textContent=info.model==="audiocpp"?"audio.cpp":"M1-Music";
   $("form").dataset.task=kind;
   $("flash-edition").hidden=Boolean(previewTask) || info.model!=="flash";
   if(!previewTask || previewTask===kind) {
@@ -2555,16 +2555,13 @@ const fillLaunch=(choices)=>{
   $("launch-staged").value=String(Boolean(choices.staged));
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).checked=Boolean(choices[name]); });
   $("launch-audio_vram_gib").value=choices.audio_vram_gib ?? "";
-  $("launch-gpu_memory_utilization").value=choices.gpu_memory_utilization ?? "";
-  $("launch-kv_cache_mib").value=choices.kv_cache_memory_bytes ? String(choices.kv_cache_memory_bytes/2**20) : "";
   showAudioBudget();
 };
-const recommendedChoices=()=>({...launchPlan.recommended,precision:"",gpu_memory_utilization:null,kv_cache_memory_bytes:null});
+const recommendedChoices=()=>({...launchPlan.recommended,precision:""});
 // The form edits what was saved; the runtime readout above it shows what this launch applied.
 const savedChoices=(found)=>{
   const saved=found.saved||{};
-  return {...found.recommended,...saved,precision:saved.precision,
-    gpu_memory_utilization:saved.gpu_memory_utilization,kv_cache_memory_bytes:saved.kv_cache_memory_bytes};
+  return {...found.recommended,...saved,precision:saved.precision};
 };
 const showLaunchMode=()=>{
   const manual=launchMode()==="manual";
@@ -2662,14 +2659,11 @@ const showLaunch=(found)=>{
   $("launch-precision").closest("label").hidden=mlx;
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).closest("label").hidden=mlx; });
   $("launch-audio_vram_gib").closest("label").hidden=mlx;
-  $("launch-vllm").hidden=mlx || found.hardware?.os==="macos";
   $("launch-recommended").textContent=parts.join(" · ");
   // "Recommended" names the precision it stands for; the empty memory fields show theirs.
   const recommended=$("launch-precision").options[0];
   recommended.dataset.i18nValues=JSON.stringify({value:plan.precision.toUpperCase()});
   recommended.textContent=t("settings.precision.auto",{value:plan.precision.toUpperCase()});
-  $("launch-gpu_memory_utilization").placeholder=plan.gpu_memory_utilization ? String(plan.gpu_memory_utilization) : "";
-  $("launch-kv_cache_mib").placeholder=plan.kv_cache_memory_bytes ? String(plan.kv_cache_memory_bytes/2**20) : "";
   const saved=["manual","off"].includes(found.mode) ? found.mode : "auto";
   document.querySelector(`input[name="launch-mode"][value="${saved}"]`).checked=true;
   fillLaunch(saved==="manual" ? savedChoices(found) : recommendedChoices());
@@ -2706,13 +2700,9 @@ const launchChoices=()=>{
   if (launchMlx()) return manual;
   const precision=$("launch-precision").value;
   const budget=Number($("launch-audio_vram_gib").value);
-  const share=Number($("launch-gpu_memory_utilization").value);
-  const cache=Number($("launch-kv_cache_mib").value);
   return {...manual,...(precision ? {precision} : {}),
     ...Object.fromEntries(LAUNCH_SWITCHES.map((name)=>[name,$(`launch-${name}`).checked])),
-    ...($("launch-low_vram").checked && budget>0 ? {audio_vram_gib:budget} : {}),
-    ...(share>0 ? {gpu_memory_utilization:share} : {}),
-    ...(cache>0 ? {kv_cache_memory_bytes:Math.round(cache*2**20)} : {})};
+    ...($("launch-low_vram").checked && budget>0 ? {audio_vram_gib:budget} : {})};
 };
 document.querySelectorAll('input[name="launch-mode"]').forEach((input)=>{ input.onchange=showLaunchMode; });
 $("launch-low_vram").addEventListener("change",showAudioBudget);
@@ -3008,10 +2998,6 @@ api("/api/launch").then((response)=>response.json()).then(launch=>{
   if($("settings-dialog").open) return showAudioEngines(launch);
 }).catch(()=>{});
 $("save-directories").onclick=async()=>{
-  // The service takes any positive share and size; the fields hold them to what vLLM accepts.
-  if ($("launch-model").value==="flash" && launchMode()==="manual" && !$("launch-vllm").hidden) {
-    for (const field of [$("launch-gpu_memory_utilization"),$("launch-kv_cache_mib")]) if (!field.reportValidity()) return;
-  }
   const launch=launchChoices();
   if(launch?.model==="audiocpp" && (!launch.audiocpp||!launch.audiocpp_version)) {
     $("audio-engine").open=true;

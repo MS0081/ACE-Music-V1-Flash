@@ -1,6 +1,8 @@
 """Test the standalone SheetSage2 runner without installing model packages."""
 
 import sys
+import numpy as np
+import soundfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,7 +14,6 @@ from acemusic.cover import sheetsage2_runner as runner
 class CoverMemoryTests(unittest.TestCase):
     def run_transcription(self, device):
         torch = Mock()
-        torch.cuda.is_available.return_value = device == "cuda"
         torch.backends.mps.is_available.return_value = device == "mps"
         transformers = Mock()
         model = transformers.AutoModel.from_pretrained.return_value.eval.return_value.to.return_value
@@ -36,18 +37,19 @@ class CoverMemoryTests(unittest.TestCase):
                 "--root",
                 folder,
                 "--audio",
-                "song.flac",
+                str(Path(folder) / "song.flac"),
                 "--out",
                 folder,
                 "--result",
                 str(Path(folder) / "result.json"),
             ]
+            soundfile.write(Path(folder) / "song.flac", np.zeros(480, dtype=np.float32), 48000)
             modules = {"torch": torch, "transformers": transformers}
             with (
                 patch.dict(sys.modules, modules),
                 patch.object(sys, "argv", args),
-                patch.object(runner, "enable_musa"),
-                patch.object(runner, "audio_seconds", return_value=275),
+                patch.object(runner, "missing_dependencies", return_value=[]),
+                patch.object(runner, "missing_models", return_value=[]),
             ):
                 runner.main()
         model.transcribe.assert_called_once()
@@ -57,6 +59,26 @@ class CoverMemoryTests(unittest.TestCase):
         self.assertEqual(self.run_transcription("mps"), [call.synchronize(), call.empty_cache()] * 2)
 
     def test_other_devices_keep_existing_arguments(self):
-        for device in ("cpu", "cuda"):
+        for device in ("cpu",):
             with self.subTest(device=device):
                 self.assertEqual(self.run_transcription(device), [])
+
+    def test_existing_external_environment_is_ignored(self):
+        from acemusic.cover.library import environment_python
+        with TemporaryDirectory() as folder:
+            external = Path(folder) / ".venv/bin/python"
+            external.parent.mkdir(parents=True)
+            external.touch()
+            self.assertEqual(environment_python(Path(folder)), Path(sys.executable))
+            self.assertNotEqual(environment_python(Path(folder)), external)
+
+    def test_incomplete_runtime_reports_missing_without_loading_models(self):
+        import json
+        with TemporaryDirectory() as folder:
+            result = Path(folder) / "result.json"
+            with (patch.object(sys, "argv", ["runner", "--root", folder, "--check", "--result", str(result)]),
+                  patch.object(runner, "missing_dependencies", return_value=["torchaudio"]),
+                  patch.object(runner, "missing_models", return_value=[])):
+                runner.main()
+            self.assertEqual(json.loads(result.read_text())["missing"], ["torchaudio"])
+            self.assertFalse(json.loads(result.read_text())["ok"])

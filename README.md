@@ -1,3 +1,25 @@
+# M1-Music — Apple Silicon product branch
+
+M1-Music is the macOS ARM64 desktop product based on ACE Music Flash and the
+additional supported music engines. The desktop application is intended to use
+its own Python 3.13, MLX/Metal, PyTorch MPS and CPU fallback. The current release
+candidate requires macOS 26.2 or later; release acceptance is still in progress.
+
+Use the M1-Music desktop installer once it has passed acceptance. The developer
+CLI installer \`src/tools/install.sh --archive FILE\` accepts only a local
+archive with its sibling SHA-256 file and does not install Python or models.
+The optional SheetSage2 cover feature is disabled until it is compatible with
+the shared runtime; no separate environment is installed.
+
+The original ACE upstream documentation below is retained for model attribution
+and technical background. Its Linux, Windows, CUDA, ROCm, MUSA and vLLM
+installation and execution instructions are not supported by the M1-Music
+product branch. Do not follow them to set up M1-Music.
+
+---
+
+## Upstream ACE Music Flash documentation (reference)
+
 <p align="center"><img src="docs/images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>

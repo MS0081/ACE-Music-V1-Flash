@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-acemusic_loop = acemusic.backend.pytorch.lm_plugin:register

@@ -1,9 +1,7 @@
 """Covers: songs uploaded to the library, and their musical scores from SheetSage2.
 
-SheetSage2 (``m-a-p/SheetSage2``, CC BY-NC 4.0) is not part of this package. The user
-installs it into a folder of its own, with its own Python environment, and names that folder
-on the page. ``sheetsage2_runner.py`` then runs in that environment, one process per song, so
-its dependencies never meet this package's.
+SheetSage2 (``m-a-p/SheetSage2``, CC BY-NC 4.0) is an optional local model.
+M1-Music uses its own Python 3.13 runtime for transcription, without a second environment.
 """
 
 from fractions import Fraction
@@ -12,6 +10,7 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -112,10 +111,8 @@ class NotInstalled(ValueError):
 
 
 def environment_python(folder: Path) -> Path:
-    """The Python of the environment the install guide creates inside the folder."""
-    if platform.system() == "Windows":
-        return folder / ".venv" / "Scripts" / "python.exe"
-    return folder / ".venv" / "bin" / "python"
+    """The current engine's Python, never an interpreter in the model folder."""
+    return Path(sys.executable)
 
 
 class SheetSage2:
@@ -130,19 +127,19 @@ class SheetSage2:
         return Path(value) if value else None
 
     def run(self, folder: Path, *arguments):
-        """Run the runner in the folder's environment and return its JSON result."""
+        """Run the runner in the same Python environment as M1-Music."""
         python = environment_python(folder)
         if not python.is_file():
-            raise ValueError(f"No Python environment at {python}; create it as the guide shows")
+            raise ValueError("M1-Music requires its existing Python 3.13 runtime")
         with TemporaryDirectory() as temp:
             result = Path(temp) / "result.json"
             done = subprocess.run(
-                [str(python), str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
+                [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env=child_environment(),
+                env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
             )
             if done.returncode != 0 or not result.is_file():
                 # The last lines of SheetSage2's own error are what the user needs to see.

@@ -214,7 +214,7 @@ impl Addons {
 
     /// On Apple silicon all three music models share Flash's environment.
     /// Service start prepares it once, before the engine's strict preflight.
-    /// SheetSage still needs its own interpreter, even on Apple silicon.
+    /// SheetSage2 may only use the same verified Python 3.13 environment.
     pub fn needs_install(self, root: &Path) -> bool {
         if !self.files_present(root) || (self.sheetsage2 && !sheet_ready(root)) {
             return true;
@@ -267,9 +267,9 @@ impl Addons {
         progress: &mut dyn FnMut(&Progress),
         mut log: impl FnMut(&str),
     ) -> Result<()> {
-        if crate::m1_paths::installed() && self.sheetsage2 && !sheet_ready(root) {
+        if self.sheetsage2 && !sheet_runtime_available() {
             bail!(
-                "SheetSage2's separate Python environment is not part of M1-Music's embedded Python 3.13. Use a previously prepared SheetSage2 folder; automatic installation is disabled until compatibility is verified."
+                "SheetSage2 is not compatible with the current M1-Music Python 3.13 runtime. Model download is blocked; no separate Python environment will be installed."
             );
         }
         self.download(root, hf_token, cancel, progress)?;
@@ -290,9 +290,6 @@ impl Addons {
                 profile.prepare(&mut log)?;
                 prepared.push(profile);
             }
-        }
-        if self.sheetsage2 && !crate::m1_paths::installed() && !cancel.load(Ordering::Relaxed) {
-            install_sheetsage2(root, &mut log)?;
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(fetch::Cancelled.into());
@@ -338,69 +335,31 @@ pub fn check_yue2(models: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Check only the shared runtime, never a model-folder virtual environment.
+pub fn sheet_runtime_available() -> bool {
+    let Some(python) = Profile::Mlx.python() else {
+        return false;
+    };
+    let mut cmd = Command::new(python);
+    runtime::isolate(&mut cmd);
+    cmd.args(["-I", "-B", "-c", concat!(
+        "import sys, importlib.util; ",
+        "assert sys.version_info[:2] == (3, 13); ",
+        "assert all(importlib.util.find_spec(name) is not None for name in ",
+        "('torch','torchaudio','transformers','mir_eval','pretty_midi','mido','soundfile'))"
+    )]);
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub fn sheet_ready(models: &Path) -> bool {
     let sheet = Addons {
         sheetsage2: true,
         ..Default::default()
     };
-    let root = models.join("sheetsage2");
-    root.join("ready").is_file()
-        && runtime::interpreter(&root.join(".venv")).is_file()
-        && sheet.files_present(models)
-}
-
-fn install_sheetsage2(models: &Path, progress: &mut impl FnMut(&str)) -> Result<()> {
-    let root = models.join("sheetsage2");
-    fs::create_dir_all(&root)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(root.join("setup.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock).context("Another setup is already running")?;
-    let venv = root.join(".venv");
-    let python = runtime::interpreter(&venv);
-    let check = "import torch, torchaudio, transformers, mir_eval, pretty_midi, soundfile";
-    let probe = |progress: &mut _| {
-        let mut cmd = Command::new(&python);
-        runtime::isolate(&mut cmd);
-        runtime::run(cmd.args(["-I", "-c", check]), progress)
-    };
-    let marker = root.join("ready");
-    if marker.is_file() && python.is_file() && probe(progress).is_ok() {
-        return Ok(());
-    }
-    let uv = runtime::find_uv(&runtime::root(), progress)?;
-    if !python.is_file() {
-        let mut create = Command::new(&uv);
-        runtime::isolate(&mut create);
-        #[cfg(target_os = "macos")]
-        crate::fetch::mac_proxy::installer(&mut create);
-        create.args(["venv", "--no-project", "--python", "3.11"]);
-        // PATH can contain Intel Homebrew even when the app is running natively.
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            create.arg("--managed-python");
-        }
-        create.arg(&venv);
-        runtime::run(&mut create, progress)?;
-    }
-    let mut pip = Command::new(&uv);
-    runtime::isolate(&mut pip);
-    #[cfg(target_os = "macos")]
-    crate::fetch::mac_proxy::installer(&mut pip);
-    pip.args(["pip", "install", "--python"]).arg(&python);
-    // The service supplies lossless FLAC. SoundFile also works on machines
-    // where the GUI process has no system FFmpeg on PATH.
-    pip.arg("-r")
-        .arg(root.join("SheetSage2/requirements.txt"))
-        .arg("soundfile==0.13.1");
-    if !cfg!(target_os = "macos") && std::env::var_os("UV_TORCH_BACKEND").is_none() {
-        pip.args(["--torch-backend", "auto"]);
-    }
-    runtime::run(&mut pip, progress)?;
-    probe(progress)?;
-    fs::write(marker, "ready")?;
-    Ok(())
+    sheet.files_present(models) && sheet_runtime_available()
 }
 
 #[cfg(test)]

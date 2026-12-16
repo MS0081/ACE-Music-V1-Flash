@@ -57,7 +57,7 @@ class ChildEnvironment(unittest.TestCase):
             self.assertNotIn("PATH", child_environment({}))
 
     def test_the_sheetsage2_runner_gets_the_macos_path(self):
-        """SheetSage2's ``load_audio`` and the runner's ``ffprobe`` read the PATH they are given."""
+        """The isolated runner receives the normal macOS child environment."""
         seen = {}
 
         def run(command, **options):
@@ -100,7 +100,7 @@ class DecodeAudio(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "could not be read"):
                 library.decode_audio(b"not audio that libsndfile reads")
-        self.assertEqual(commands[0][0], ffmpeg)
+        self.assertEqual([command[0] for command in commands], ["/usr/bin/afconvert", ffmpeg])
 
 
 if __name__ == "__main__":

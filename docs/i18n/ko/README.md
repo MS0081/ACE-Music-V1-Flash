@@ -1,3 +1,5 @@
+> **M1-Music 제품 브랜치(macOS ARM64 전용):** 정식 출시 검증 중이며 앱 내장 Python 3.13을 사용합니다. 아래는 업스트림 ACE 참고 자료입니다. Linux, Windows, CUDA, ROCm, MUSA, vLLM 설치 및 실행 절차는 이 제품에 적용되지 않으므로 별도 환경을 설치하지 마세요.
+
 <p align="center"><img src="../../images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>

@@ -1010,7 +1010,7 @@ fn serve_once(
             let explicit = options.get_one::<String>("bits");
             let bits = explicit.map(String::as_str).unwrap_or_else(|| {
                 if auto_mlx {
-                    launch::music_mlx_bits(step.map(|r| r.lm), chosen.staged, hardware.ram_bytes)
+                    launch::music_mlx_bits(step.map(|r| r.lm), chosen.staged, hardware.ram_bytes, hardware.gpu().and_then(|gpu| gpu.free_bytes))
                 } else {
                     "4"
                 }

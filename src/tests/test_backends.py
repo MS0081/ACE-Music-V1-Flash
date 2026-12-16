@@ -228,11 +228,10 @@ class BackendSelectionTest(unittest.TestCase):
         quiet.assert_not_called()
 
 
-    def test_a_machine_with_neither_vllm_nor_torch_samples_on_llama_cpp(self):
+    def test_a_machine_without_torch_samples_on_llama_cpp(self):
         """Without a torch environment the C++ model is the only program left."""
         with (
             patch("acemusic.backend.platform.system", return_value="Linux"),
-            mock.patch.dict(backend.VLLM_INSTALLED, {sys.executable: False}),
             mock.patch.dict(backend.TORCH_INSTALLED, {sys.executable: False}),
         ):
             commands = worker_commands(options(self.models, "--backend", "pytorch"))

@@ -43,7 +43,10 @@ pub struct Launch {
 
 /// The staged 4B LM is unloaded before DiT, so its peak is independent of XL.
 /// YuE2 shares the AR prefix with NAR and benefits from the same 8-bit floor.
-pub fn music_mlx_bits(step_lm: Option<&str>, staged: bool, ram: Option<u64>) -> &'static str {
+pub fn music_mlx_bits(step_lm: Option<&str>, staged: bool, ram: Option<u64>, available: Option<u64>) -> &'static str {
+    if available.is_some_and(|bytes| bytes < (8 << 30)) {
+        return "4";
+    }
     let minimum = if step_lm.is_none() || staged { 16 } else { 24 };
     if step_lm == Some("0.6B") || ram.is_some_and(|bytes| bytes >= (minimum << 30)) {
         "8"
@@ -996,13 +999,14 @@ mod tests {
 
     #[test]
     fn step_precision_accounts_for_language_model_size_and_unified_memory() {
-        assert_eq!(music_mlx_bits(Some("4B"), false, None), "4");
-        assert_eq!(music_mlx_bits(Some("4B"), false, Some(16 << 30)), "4");
-        assert_eq!(music_mlx_bits(Some("4B"), true, Some(16 << 30)), "8");
-        assert_eq!(music_mlx_bits(Some("4B"), false, Some(24 << 30)), "8");
-        assert_eq!(music_mlx_bits(Some("0.6B"), false, Some(8 << 30)), "8");
-        assert_eq!(music_mlx_bits(None, false, Some(16 << 30)), "8");
-        assert_eq!(music_mlx_bits(None, false, Some(8 << 30)), "4");
+        assert_eq!(music_mlx_bits(Some("4B"), false, None, None), "4");
+        assert_eq!(music_mlx_bits(Some("4B"), false, Some(16 << 30), None), "4");
+        assert_eq!(music_mlx_bits(Some("4B"), true, Some(16 << 30), None), "8");
+        assert_eq!(music_mlx_bits(Some("4B"), false, Some(24 << 30), None), "8");
+        assert_eq!(music_mlx_bits(Some("0.6B"), false, Some(8 << 30), None), "8");
+        assert_eq!(music_mlx_bits(None, false, Some(16 << 30), None), "8");
+        assert_eq!(music_mlx_bits(None, false, Some(8 << 30), None), "4");
+        assert_eq!(music_mlx_bits(Some("4B"), true, Some(64 << 30), Some(6 << 30)), "4");
     }
 
     #[test]

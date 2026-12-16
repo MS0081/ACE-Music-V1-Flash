@@ -69,7 +69,6 @@ def checkpoint_scheme(path):
 # What --bits asks of a vLLM checkpoint. FP8 and MXFP8 are also 8 bits but another format,
 # chosen with the service's --precision or a --target, never by --bits 8.
 BITS_SCHEME = {4: "int4", 8: "int8", 16: "bf16"}
-SCHEME_LABEL = {"bf16": "BF16", "int4": "INT4", "int8": "INT8", "fp8": "FP8", "mxfp8": "MXFP8", "mlx": "MLX-quantized"}
 
 
 def mlx_checkpoint_bits(path, bits):
@@ -118,43 +117,6 @@ def mlx_language_model(models, bits, required=False):
             f"`acemusic download --precision {precision}`"
         )
     return models / "lm"
-
-
-def vllm_checkpoint(models, target, bits):
-    """The language model directory the vLLM worker loads for ``--bits``.
-
-    vLLM does not quantize as it loads: it reads the packed tensors a compressed-tensors
-    checkpoint stores, so a width is a choice of directory. ``--target`` is used when it
-    holds that width, otherwise ``MODELS/lm-int{bits}`` (``MODELS/lm`` for 16), the names
-    ``src/tools/quantize_lm.py`` and the desktop setup write. The profile makes the same choice.
-    """
-    wanted = BITS_SCHEME[bits]
-    default = models / ("lm" if bits == 16 else f"lm-int{bits}")
-    if target is not None:
-        # A folder the user named is loaded or refused, never swapped for another one.
-        target = Path(target)
-        if not (target / "config.json").is_file():
-            raise ValueError(f"--target {target} has no config.json")
-        found = checkpoint_scheme(target)
-        if found != wanted:
-            raise ValueError(
-                f"--bits {bits} asks for a {SCHEME_LABEL[wanted]} language model, but --target {target} "
-                f"is {SCHEME_LABEL.get(found, 'a mixed-precision checkpoint')}; drop --bits to load it as it is"
-            )
-        return target
-    if (default / "config.json").is_file() and checkpoint_scheme(default) == wanted:
-        return default
-    hint = (
-        ""
-        if bits == 16
-        else f"; write one with `python src/tools/quantize_lm.py --source {models / 'lm'} "
-        f"--out {default} --bits {bits}` in the vLLM environment"
-    )
-    raise ValueError(
-        f"--bits {bits} with the vLLM language model needs a {SCHEME_LABEL[wanted]} checkpoint in "
-        f"{default}, and none was found{hint}, or pass one with --target. "
-        "FP8 and MXFP8 checkpoints are chosen with --target (or the service's --precision), not --bits"
-    )
 
 
 def converted(gguf, name):
@@ -228,8 +190,6 @@ def converted_drafter(gguf, bits):
 # Whether an interpreter has vLLM or torch, asked once per process. Answering it with
 # importlib.util.find_spec keeps either framework out of memory: the coordinator must not load
 # them, and importing them to look costs seconds and gigabytes.
-VLLM_INSTALLED = {}
-FIND_VLLM = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('vllm') else 1)"
 TORCH_INSTALLED = {}
 FIND_TORCH = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('torch') else 1)"
 
@@ -251,11 +211,6 @@ def _installed(cache, code, python):
         except (OSError, subprocess.SubprocessError):
             cache[key] = False
     return cache[key]
-
-
-def vllm_installed(python):
-    """Whether that interpreter can import vLLM."""
-    return _installed(VLLM_INSTALLED, FIND_VLLM, python)
 
 
 def torch_installed(python):

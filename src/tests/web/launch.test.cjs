@@ -25,7 +25,7 @@ function context() {
 test('manual edits preserve hidden choices without saving environment overrides', () => {
   const page = context();
   page.launch = {
-    recommended: { runtime: 'vllm', low_vram: false },
+    recommended: { runtime: 'pytorch', low_vram: false },
     applied: { low_vram: true },
     saved: { mode: 'manual', with_drafter: false, compile_audio: true, kv_cache_memory_bytes: 2 ** 30 },
   };
@@ -35,8 +35,7 @@ test('manual edits preserve hidden choices without saving environment overrides'
   assert.equal(save().with_drafter, false);
   assert.equal(save().compile_audio, true);
   assert.equal(save().low_vram, false);
-  assert.equal(save().kv_cache_memory_bytes, 2 ** 30);
-  page.$('launch-kv_cache_mib').value = '';
+  // The Mac product no longer exposes or saves vLLM-only budgets.
   assert.equal('kv_cache_memory_bytes' in save(), false);
   page.document.querySelector = () => ({ value: 'auto' });
   page.document.querySelector = () => ({ value: 'off' });

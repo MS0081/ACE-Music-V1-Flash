@@ -315,7 +315,7 @@ impl Launcher {
                 self.stop()
             })?;
             if acemusic::address::announced_pid().is_some() {
-                bail!("Another ACE Music service started during the update");
+                bail!("Another M1-Music service started during the update");
             }
             Ok(())
         }

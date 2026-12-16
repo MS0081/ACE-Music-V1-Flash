@@ -481,6 +481,19 @@ fn ram_bytes() -> Option<u64> {
     None
 }
 
+/// Conservative estimate of readily reclaimable unified memory, not dedicated VRAM.
+/// Keep compressed, wired, active and speculative pages out of this estimate.
+fn mac_available_memory(text: &str) -> Option<u64> {
+    let page_size = text.lines().next()?.split("page size of ").nth(1)?
+        .split_whitespace().next()?.parse::<u64>().ok()?;
+    let pages = |name: &str| -> Option<u64> {
+        text.lines().find_map(|line| line.strip_prefix(name))?
+            .trim().trim_end_matches('.').parse().ok()
+    };
+    pages("Pages free:")?.checked_add(pages("Pages inactive:")?)?
+        .checked_mul(page_size)
+}
+
 /// Detect the computer. Never fails: what cannot be found is absent.
 pub fn detect() -> Hardware {
     let os = std::env::consts::OS;
@@ -497,7 +510,9 @@ pub fn detect() -> Hardware {
                 .unwrap_or_else(|| "Apple silicon".into()),
             family: Family::Unknown,
             total_bytes: ram.unwrap_or(0),
-            free_bytes: None,
+            free_bytes: run("/usr/bin/vm_stat", &[])
+                .as_deref().and_then(mac_available_memory)
+                .filter(|bytes| ram.is_none_or(|total| *bytes <= total)),
             cuda_uuid: None,
             driver: None,
         }]
@@ -745,6 +760,14 @@ mod tests {
         assert_eq!(gpus[1].name, "Moore Threads GPU");
         assert_eq!(gpus[1].total_bytes, 0);
         assert_eq!(gpus[1].index, 1);
+    }
+
+    #[test]
+    fn mac_memory_uses_actual_page_size_and_reclaimable_pages() {
+        let stats = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages inactive: 200.\nPages speculative: 999.\n";
+        assert_eq!(mac_available_memory(stats), Some(300 * 16384));
+        assert_eq!(mac_available_memory("missing"), None);
+        assert_eq!(mac_available_memory(&stats.replace("16384", "4096")), Some(300 * 4096));
     }
 
     #[test]
