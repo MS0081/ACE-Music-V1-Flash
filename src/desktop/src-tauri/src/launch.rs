@@ -96,6 +96,9 @@ impl Launcher {
         if !listening {
             return Ok(None);
         }
+        if acemusic::m1_paths::installed() && !acemusic::address::is_acemusic(self.url.as_str()) {
+            bail!("The port is occupied by a different application or M1-Music data instance");
+        }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .proxy(None)

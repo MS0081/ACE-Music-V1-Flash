@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,16 +64,21 @@ def m1_bundle_plan(target, bundles, no_bundle=False):
     return ",".join(dict.fromkeys(["app", *(part for part in choices if part != "dmg")])), True
 
 
-def package_m1_disk_image(target, debug):
+def macos_bundle_dir(target, debug):
     manifest = ROOT / "src/desktop/src-tauri/Cargo.toml"
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--manifest-path", str(manifest)],
         cwd=ROOT / "src/desktop", text=True,
     ))
-    bundle = Path(metadata["target_directory"]) / target / ("debug" if debug else "release") / "bundle"
+    return Path(metadata["target_directory"]) / target / ("debug" if debug else "release") / "bundle"
+
+
+def package_m1_disk_image(target, debug, output_override=None):
+    manifest = ROOT / "src/desktop/src-tauri/Cargo.toml"
+    bundle = macos_bundle_dir(target, debug)
     app = bundle / "macos/M1-Music.app"
     config = json.loads((manifest.parent / "tauri.conf.json").read_text())
-    output = bundle / "dmg" / f"M1-Music_{config['version']}_{target.split('-', 1)[0]}.dmg"
+    output = Path(output_override).resolve() if output_override else bundle / "dmg" / f"M1-Music_{config['version']}_{target.split('-', 1)[0]}.dmg"
     output.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["/bin/bash", str(ROOT / "src/tools/package_m1_dmg.sh"), str(app), str(output)], check=True)
 
@@ -84,6 +90,8 @@ def main():
     parser.add_argument("--no-bundle", action="store_true", help="Compile only, without installers")
     parser.add_argument("--cli-binary", type=Path, help="Stage an existing CLI built for this target")
     parser.add_argument("--stage-only", action="store_true", help="Prepare the CLI for desktop tests")
+    parser.add_argument("--m1-runtime-dir", type=Path, help="Verified Apple Silicon embedded Python stage from build_m1_runtime.py")
+    parser.add_argument("--dmg-output", type=Path, help="Optional distinct path for the new M1 DMG (never overwrites)")
     parser.add_argument("--bundles", help="Comma-separated Tauri formats, e.g. dmg or deb,rpm")
     parser.add_argument("--online-webview", action="store_true", help="Download missing WebView2 on Windows")
     parser.add_argument("--windows-sign-command", help="Command that signs the file given as %%1 (Windows)")
@@ -99,6 +107,13 @@ def main():
             parser.error("M1-Music update signing is not configured; do not use the upstream key")
     target = args.target or subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
     suffix = ".exe" if "windows" in target else ""
+    m1_app = target == "aarch64-apple-darwin" and not args.stage_only and not args.no_bundle
+    if m1_app and not args.m1_runtime_dir:
+        parser.error("M1-Music requires --m1-runtime-dir for an installable app. Prepare it with build_m1_runtime.py.")
+    if args.m1_runtime_dir and not m1_app:
+        parser.error("--m1-runtime-dir requires a macOS arm64 App bundle")
+    if args.m1_runtime_dir and (os.environ.get("TAURI_SIGNING_PRIVATE_KEY") or os.environ.get("APPLE_SIGNING_IDENTITY", "-") != "-"):
+        parser.error("Embedded runtime signing currently supports only local ad-hoc test apps; public signing must occur after embedding.")
     binary = args.cli_binary
     if binary is None:
         profile = "debug" if args.debug else "release"
@@ -181,8 +196,11 @@ def main():
     # Pass Cargo's lock requirement through the Tauri CLI to its build invocation.
     command.extend(["--", "--locked"])
     subprocess.run(command, cwd=ROOT / "src/desktop", check=True)
+    if args.m1_runtime_dir:
+        app = macos_bundle_dir(target, args.debug) / "macos/M1-Music.app"
+        subprocess.run([sys.executable, str(ROOT / "src/tools/build_m1_runtime.py"), "embed", "--stage", str(args.m1_runtime_dir.resolve()), "--app", str(app)], check=True)
     if m1_dmg:
-        package_m1_disk_image(target, args.debug)
+        package_m1_disk_image(target, args.debug, args.dmg_output)
 
 
 if __name__ == "__main__":

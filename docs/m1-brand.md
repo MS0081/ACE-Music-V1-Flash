@@ -7,3 +7,17 @@ Original M1-TTS app master SHA-256: abc8628d271a9fcb80577e3f717fdb37c67d3f43cc74
 The app bundle name and previously selected bundle identifier are set in tauri.conf.json. On macOS, src/tools/build_desktop.py routes the default or explicit DMG request through src/tools/package_m1_dmg.sh after building the app. This produces the M1 family disk image: only M1-Music.app and Applications are visible, with .VolumeIcon.icns and Finder custom-volume-icon flag. It validates the input app's identity, icon and signature before copying and repeats icon/signature checks after mounting the compressed DMG. The icon belongs to the mounted volume; Finder's unmounted .dmg file icon is not guaranteed.
 
 The packager creates a local candidate, not a signed/notarized public installer. Developer ID signing, notarization, release validation, and update signing remain distinct release tasks. It never overwrites a preexisting DMG. Do not install a fixture package.
+
+## M1 standalone Apple Silicon runtime
+The M1 app requires an embedded, locked Python distribution rather than automatically provisioning runtime packages on first start. Prepare it with the source-pinned uv and existing managed CPython 3.13:
+```sh
+python3.13 src/tools/build_m1_runtime.py prepare --stage target/m1-runtime --uv "$HOME/.local/bin/uv"
+python3.13 src/tools/build_desktop.py --target aarch64-apple-darwin --m1-runtime-dir target/m1-runtime --audiocpp-dir target/m1-engine-official-arm64 --audiocpp-bundled --bundles dmg
+```
+The first command assembles the native Python and locked MLX, audio.cpp helpers and Mac-compatible Torch/Diffusers extras, builds the current business package wheel, checks imports and does not download model weights. The second inserts the runtime into the actual app, signs native code and verifies the complete bundle before packaging. Local ad-hoc candidates only; public hardened-runtime signing, notarization and signed updater artifacts must be performed after embedding and are not enabled by this path.
+
+The installed app never installs Python or accepts a shell interpreter. Its defaults are isolated under `~/Library/Application Support/M1-Music`; the M1-specific loopback port range and instance identity prevent connecting to upstream ACE. Development source checkouts keep their existing behavior. Model weights and exported user music remain outside the signed bundle. To preview cleanup after quitting the app, invoke its embedded Python:
+```sh
+"/Applications/M1-Music.app/Contents/Resources/m1-runtime/python/bin/python3.13" -I -B "/Applications/M1-Music.app/Contents/Resources/m1-runtime/m1_uninstall.py" --keep-media
+```
+Use `--apply` only after reviewing the list and confirming the typed phrase. Choose `--all` instead to remove app-owned default model and song folders too; custom external folders are never deleted. Drag the app to Trash separately to remove the embedded runtime.

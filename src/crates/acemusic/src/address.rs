@@ -8,6 +8,13 @@ use std::{env, fs, net::TcpListener, path::PathBuf, time::Duration};
 
 /// Unassigned at IANA and outside the ranges operating systems hand out to clients.
 pub const DEFAULT_PORT: u16 = 23765;
+pub fn default_port() -> u16 {
+    if crate::m1_paths::installed() {
+        23810
+    } else {
+        DEFAULT_PORT
+    }
+}
 /// How many ports from the default one a service without a given port may try.
 pub const PORT_SPAN: u16 = 20;
 
@@ -24,6 +31,9 @@ fn home() -> PathBuf {
 
 /// The folder of settings.json and service.log.
 pub fn config_dir() -> PathBuf {
+    if let Some(root) = crate::m1_paths::data_root() {
+        return root.join("config");
+    }
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
@@ -170,7 +180,11 @@ pub fn is_acemusic(address: &str) -> bool {
         .ok()
         .filter(|response| response.status().is_success())
         .and_then(|mut response| response.body_mut().read_json::<Value>().ok())
-        .is_some_and(|reply| reply["service"] == "acemusic")
+        .is_some_and(|reply| {
+            reply["service"] == "acemusic"
+                && crate::m1_paths::instance()
+                    .is_none_or(|id| reply["product"] == "m1-music" && reply["instance"] == id)
+        })
 }
 
 pub fn port_is_free(port: u16) -> bool {
@@ -189,7 +203,7 @@ pub enum Found {
 /// The first port of the range that has an acemusic service or nothing at all. `free`
 /// and `ours` are the two probes, passed in so the walk can be tested.
 pub fn first_usable(free: impl Fn(u16) -> bool, ours: impl Fn(u16) -> bool) -> Option<Found> {
-    (DEFAULT_PORT..DEFAULT_PORT + PORT_SPAN).find_map(|port| {
+    (default_port()..default_port() + PORT_SPAN).find_map(|port| {
         if free(port) {
             Some(Found::Free(port))
         } else if ours(port) {
@@ -215,12 +229,14 @@ pub fn locate() -> (String, bool) {
         return (explicit, true);
     }
     if let Some(running) = announced() {
-        return (running, false);
+        if !crate::m1_paths::installed() || is_acemusic(&running) {
+            return (running, false);
+        }
     }
     let port = match first_usable(port_is_free, |port| is_acemusic(&url(port))) {
         Some(Found::Service(port) | Found::Free(port)) => port,
         // Every port of the range is held by something else; the start will say so.
-        None => DEFAULT_PORT,
+        None => default_port(),
     };
     (url(port), false)
 }

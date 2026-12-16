@@ -508,7 +508,8 @@ impl App {
         drop(info);
         if model == "audiocpp" {
             if self.launch["audiocpp"] != job.options["audiocpp"]
-                || self.launch["audiocpp_version"] != job.options["audiocpp_version"] {
+                || self.launch["audiocpp_version"] != job.options["audiocpp_version"]
+            {
                 bail!("Select the original audio.cpp model before resuming this song");
             }
             return Ok(());
@@ -716,7 +717,7 @@ fn serve_once(
         })?,
         None => {
             let mut bound = None;
-            for port in address::DEFAULT_PORT..address::DEFAULT_PORT + address::PORT_SPAN {
+            for port in address::default_port()..address::default_port() + address::PORT_SPAN {
                 match std::net::TcpListener::bind(("127.0.0.1", port)) {
                     Ok(listener) => {
                         bound = Some(listener);
@@ -734,8 +735,8 @@ fn serve_once(
             bound.with_context(|| {
                 format!(
                     "No free port from {} to {}; choose one with --port",
-                    address::DEFAULT_PORT,
-                    address::DEFAULT_PORT + address::PORT_SPAN - 1
+                    address::default_port(),
+                    address::default_port() + address::PORT_SPAN - 1
                 )
             })?
         }
@@ -756,10 +757,12 @@ fn serve_once(
     let _announced = Announced;
     let saved = saved_settings();
     let cwd = std::env::current_dir()?;
-    let default_root = cwd
-        .ancestors()
-        .find(|p| p.join("acemusic").is_dir())
-        .map(Path::to_path_buf)
+    let default_root = acemusic::m1_paths::data_root()
+        .or_else(|| {
+            cwd.ancestors()
+                .find(|p| p.join("acemusic").is_dir())
+                .map(Path::to_path_buf)
+        })
         .unwrap_or_else(|| {
             std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)

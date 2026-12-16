@@ -68,6 +68,9 @@ fn home() -> PathBuf {
 
 /// Where models are downloaded when no folder was chosen or saved.
 pub fn default_directory() -> PathBuf {
+    if let Some(root) = crate::m1_paths::data_root() {
+        return root.join("models");
+    }
     env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/share"))

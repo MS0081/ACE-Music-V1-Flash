@@ -195,6 +195,15 @@ jobs:
           cp "engine-stage/audiocpp_server$SUFFIX" engine-check/
           "engine-check/audiocpp_server$SUFFIX" --help
 
+      - name: Prepare the M1-Music embedded Apple Silicon runtime
+        if: runner.os == 'macOS' && contains(matrix.tasks, 'package-desktop')
+        run: |
+          version=$(sed -n 's/^const UV_VERSION: &str = "\(.*\)";$/\1/p' src/crates/acemusic/src/runtime.rs)
+          test -n "$version"
+          curl -LsSf "https://astral.sh/uv/$version/install.sh" | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/m1-uv" sh
+          "$RUNNER_TEMP/m1-uv/uv" python install 3.13
+          python src/tools/build_m1_runtime.py prepare --stage "$RUNNER_TEMP/m1-runtime" --uv "$RUNNER_TEMP/m1-uv/uv"
+
       - name: Build selected desktop installers
         if: contains(matrix.tasks, 'package-desktop')
         env:
@@ -233,6 +242,7 @@ jobs:
           fi
           # Only tags have public asset URLs. Trial installers work without the CI workspace.
           options=(--audiocpp-dir engine-stage)
+          if [[ "$RUNNER_OS" == macOS ]]; then options+=(--m1-runtime-dir "$RUNNER_TEMP/m1-runtime"); fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             options+=(--audiocpp-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME")
           else

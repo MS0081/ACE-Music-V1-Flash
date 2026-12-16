@@ -15,6 +15,9 @@ pub const SERVER: &str = if cfg!(windows) {
 };
 
 pub fn directory() -> PathBuf {
+    if let Some(root) = crate::m1_paths::data_root() {
+        return root.join("audiocpp");
+    }
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)

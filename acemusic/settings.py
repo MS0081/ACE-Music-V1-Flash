@@ -9,12 +9,13 @@ import json
 import os
 from pathlib import Path
 
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "acemusic"
+_M1_ROOT = os.environ.get("M1_MUSIC_DATA_DIR")
+CONFIG = (Path(_M1_ROOT) / "config" if _M1_ROOT else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "acemusic")
 FILE = CONFIG / "settings.json"
 REPOSITORY = Path(__file__).parents[1]
-DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "acemusic"
+DATA = Path(_M1_ROOT) if _M1_ROOT else Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "acemusic"
 # Source checkouts keep their defaults; wheels keep user data outside site-packages.
-ROOT = REPOSITORY if (REPOSITORY / "pyproject.toml").is_file() else DATA
+ROOT = REPOSITORY if not _M1_ROOT and (REPOSITORY / "pyproject.toml").is_file() else DATA
 DEFAULTS = {"models": ROOT / "models", "audio": ROOT / "outputs"}
 
 

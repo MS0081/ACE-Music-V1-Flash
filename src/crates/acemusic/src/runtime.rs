@@ -24,6 +24,9 @@ const UV_VERSION: &str = "0.13.12";
 
 /// Installation location shared by the GUI and terminal, independent of cwd/Conda.
 pub fn root() -> PathBuf {
+    if let Some(path) = crate::m1_paths::data_root() {
+        return path.join("runtime");
+    }
     if let Some(path) = env::var_os("ACEMUSIC_RUNTIME_DIR") {
         return std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(path));
     }
@@ -151,6 +154,9 @@ fn choose_python(
 /// the checkout's own environment, then the ready managed runtime, then an
 /// environment activated inside the checkout.
 pub fn preferred_python() -> Option<PathBuf> {
+    if crate::m1_paths::installed() {
+        return crate::m1_paths::bundled_python().filter(|p| p.is_file());
+    }
     choose_python(
         checkout_venv_python(),
         ready_python(),
@@ -290,6 +296,9 @@ impl Profile {
     /// Only consider an explicitly selected interpreter or a verified installation.
     /// An arbitrary python on PATH must not make an optional model appear ready.
     pub fn python(self) -> Option<PathBuf> {
+        if crate::m1_paths::installed() {
+            return crate::m1_paths::bundled_python().filter(|p| p.is_file());
+        }
         choose_python(
             external_python(),
             self.managed(),
@@ -317,18 +326,23 @@ impl Profile {
     }
 
     pub(crate) fn has_packages(self, python: &Path) -> bool {
-        if self == Self::Flash {
+        if self == Self::Flash && !crate::m1_paths::installed() {
             return true;
         }
         let mut check = Command::new(python);
         quiet_console(&mut check);
-        if self.managed().as_deref() == Some(python) {
+        if crate::m1_paths::installed() || self.managed().as_deref() == Some(python) {
             isolate(&mut check);
-            check.arg("-I");
+            check.args(["-I", "-B"]);
         }
         // Check the same backend modules as a fresh install, without importing
         // a framework, initializing Metal or loading the model.
-        let code = backend_check(self.extras());
+        let extras = if crate::m1_paths::installed() && self == Self::Flash {
+            &["mlx"][..]
+        } else {
+            self.extras()
+        };
+        let code = backend_check(extras);
         check
             .args(["-c", &code])
             .output()
@@ -336,6 +350,9 @@ impl Profile {
     }
 
     pub fn prepare(self, mut progress: impl FnMut(&str)) -> Result<PathBuf> {
+        if crate::m1_paths::installed() {
+            return prepare_bundled(self, progress);
+        }
         if let Some(python) = self.python() {
             if self.has_packages(&python) {
                 return Ok(python);
@@ -355,14 +372,15 @@ impl Profile {
     pub fn command(self) -> Command {
         let interpreter = self
             .python()
+            .or_else(crate::m1_paths::bundled_python)
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut command = Command::new(&interpreter);
         quiet_console(&mut command);
-        if self.managed().as_ref() == Some(&interpreter) {
+        if crate::m1_paths::installed() || self.managed().as_ref() == Some(&interpreter) {
             isolate(&mut command);
             // The executor starts its own worker interpreters with -m. Keep
             // checkout files out of those imports as well.
-            command.env("PYTHONSAFEPATH", "1").arg("-I");
+            command.env("PYTHONSAFEPATH", "1").args(["-I", "-B"]);
         }
         command
     }
@@ -460,6 +478,7 @@ impl Launch {
 /// Do not inherit Python import overrides from a caller's shell or notebook.
 pub fn isolate(command: &mut Command) {
     host_environment(command);
+    crate::m1_paths::configure_command(command);
     for key in ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"] {
         command.env_remove(key);
     }
@@ -478,6 +497,7 @@ fn managed_python(command: &mut Command) {
 /// Children also get the system's environment rather than the AppImage's.
 pub fn quiet_console(command: &mut Command) {
     host_environment(command);
+    crate::m1_paths::configure_command(command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -829,7 +849,37 @@ fn refuse_musa(name: Option<&str>) -> Result<()> {
 
 /// Explicit base setup stays independent of all downloaded model directories.
 pub fn ensure(progress: impl FnMut(&str)) -> Result<PathBuf> {
+    if crate::m1_paths::installed() {
+        return prepare_bundled(Profile::Flash, progress);
+    }
     ensure_profile(Profile::Flash, progress)
+}
+
+/// An installed M1 app fails closed: it never fetches or falls back to an external Python.
+fn prepare_bundled(profile: Profile, mut progress: impl FnMut(&str)) -> Result<PathBuf> {
+    if profile == Profile::Step15Vllm {
+        bail!("vLLM is not supported by the embedded Apple Silicon runtime");
+    }
+    let python = crate::m1_paths::bundled_python()
+        .filter(|p| p.is_file())
+        .context("Missing embedded M1-Music Python 3.13 runtime; reinstall the complete app")?;
+    let extras = if profile == Profile::Flash {
+        &["mlx"][..]
+    } else {
+        profile.extras()
+    };
+    let mut probe = Command::new(&python);
+    isolate(&mut probe);
+    probe.args(["-I", "-B", "-c", "import sys; from importlib.metadata import version; assert sys.version_info[:2] == (3,13); assert version('acemusic') == sys.argv[1]", env!("CARGO_PKG_VERSION")]);
+    if !probe.output()?.status.success() {
+        bail!(
+            "Embedded M1-Music Python or application package version is invalid; reinstall the app"
+        );
+    }
+    progress("Verifying embedded M1-Music Python and inference dependencies (offline)…");
+    validate_python(&python, &python.parent().unwrap(), extras)?;
+    progress("Embedded M1-Music runtime ready; no Python installation required.");
+    Ok(python)
 }
 
 fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<PathBuf> {
@@ -1025,6 +1075,9 @@ fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<Pa
 /// disable the checks when an external environment is reused.
 fn backend_check(extras: &[&str]) -> String {
     let mut packages = Vec::new();
+    if extras.contains(&"audiocpp") && crate::m1_paths::installed() {
+        packages.push("espeakng_loader");
+    }
     if extras.contains(&"mlx") {
         packages.extend(["mlx", "mlx_lm", "mlx_dspark", "pypinyin", "tiktoken"]);
     }
@@ -1069,7 +1122,7 @@ fn validate_python(python: &Path, directory: &Path, extras: &[&str]) -> Result<(
     quiet_console(&mut check);
     let output = check
         .current_dir(directory)
-        .args(["-I", "-c", &code])
+        .args(["-I", "-B", "-c", &code])
         .output()?;
     if !output.status.success() {
         bail!(
