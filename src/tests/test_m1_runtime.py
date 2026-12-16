@@ -8,7 +8,7 @@ from unittest.mock import patch
 import unittest
 from pathlib import Path
 
-from tools.build_m1_runtime import mach_o, prune_foreign_runtime, source_digest
+from tools.build_m1_runtime import mach_o, prune_foreign_runtime, source_digest, verify_macos_files
 from tools.m1_uninstall import plan, remove, live_service
 
 
@@ -22,6 +22,12 @@ class PrivateRuntimeTest(unittest.TestCase):
             link.symlink_to(binary)
             self.assertTrue(mach_o(binary))
             self.assertFalse(mach_o(link))
+
+    def test_native_minimum_cannot_be_understated(self):
+        with patch("tools.build_m1_runtime.subprocess.check_output", return_value="    minos 26.2\n"):
+            with self.assertRaisesRegex(SystemExit, "newer macOS"):
+                verify_macos_files([Path("libmlx.dylib")], "15.0")
+            verify_macos_files([Path("libmlx.dylib")], "26.2")
 
     def test_keep_media_removes_only_owned_data(self):
         with tempfile.TemporaryDirectory() as directory:

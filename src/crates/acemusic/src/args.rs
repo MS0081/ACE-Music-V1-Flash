@@ -215,8 +215,8 @@ fn service_options(command: Command) -> Command {
             .conflicts_with_all(["model","lora","commands","step-lm","step-dit","step-vae","backend","lm-backend","target","decoder","drafter","dit","bits","precision","loop-depth","staged","audio-device","lm-device","draft-text","draft-music","ar-python","audio-python","kv-cache-memory-bytes","gpu-memory-utilization"]))
         .arg(text("audiocpp-version", "Installed audio.cpp build ID (default: recommended)").requires("audiocpp"))
         .arg(text("backend", "Audio backend; cpp renders audio in C++").value_parser(["mlx", "pytorch", "cpp"]))
-        .arg(text("lm-backend", "Language model runtime; vLLM where installed, else the captured-graph runtime on an AMD GPU")
-            .value_parser(["mlx", "vllm", "transformers", "cpp", "nanovllm"]))
+        .arg(text("lm-backend", "Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives")
+            .value_parser(["mlx", "transformers", "cpp"]))
         .arg(text("lora", "Local LoRA .safetensors file or adapter folder")
             .conflicts_with("commands"))
         .arg(text("lora-scale", "LoRA strength above 0 and up to 2 (default 1)")
@@ -227,7 +227,7 @@ fn service_options(command: Command) -> Command {
             }))
         .arg(text("loop-depth", "Recurrent-block passes per token: 1, 2 (default), or 3")
             .value_parser(value_parser!(u8).range(1..=3)))
-        .arg(text("bits", "LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX, C++ and the captured-graph runtime default to 4; the captured-graph runtime follows a compressed-tensors checkpoint instead, when the model directory holds one; vLLM loads the compressed-tensors checkpoint of that width (--target, or MODELS/lm-int4 / lm-int8)").value_parser(["4", "8", "16"]))
+        .arg(text("bits", "LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX and C++ defaults to 4.").value_parser(["4", "8", "16"]))
         .arg(text(
             "draft-text",
             "Draft proposals per round for text tokens; 0 disables drafting",

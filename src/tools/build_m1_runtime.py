@@ -13,6 +13,7 @@ import re
 import plistlib
 
 ROOT = Path(__file__).resolve().parents[2]
+MACOS_MINIMUM = "26.2"
 EXTRAS = ("mlx", "audiocpp", "pytorch", "yue2", "step15", "step10")
 PROJECT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 UV_VERSION = re.search(r'const UV_VERSION: &str = "([^"]+)";', (ROOT / "src/crates/acemusic/src/runtime.rs").read_text()).group(1)
@@ -67,6 +68,12 @@ def verify_macos_minimum(app, files):
     """Never advertise an older OS than the linked Mach-O objects require."""
     with (app / "Contents/Info.plist").open("rb") as stream:
         advertised = plistlib.load(stream)["LSMinimumSystemVersion"]
+    if advertised != MACOS_MINIMUM:
+        raise SystemExit(f"Expected declared macOS minimum {MACOS_MINIMUM}, got {advertised}")
+    verify_macos_files(files, advertised)
+
+
+def verify_macos_files(files, advertised):
     def version(value):
         parts = tuple(int(part) for part in value.split("."))
         return parts + (0,) * (3 - len(parts))
@@ -91,7 +98,8 @@ def prepare(stage, uv):
     uv_version = subprocess.check_output([uv, "--version"], text=True).split()[1]
     if uv_version != UV_VERSION:
         raise SystemExit(f"Use the source-pinned uv {UV_VERSION}")
-    env = dict(os.environ, UV_CACHE_DIR=str(ROOT / "target/m1-runtime-cache"), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, UV_CACHE_DIR=str(ROOT / "target/m1-runtime-cache"), PYTHONDONTWRITEBYTECODE="1",
+               MACOSX_DEPLOYMENT_TARGET=MACOS_MINIMUM)
     stage.mkdir(parents=True, exist_ok=True)
     python_root = stage / "python"
     python = python_root / "bin/python3.13"
@@ -103,9 +111,22 @@ def prepare(stage, uv):
         "--format", "requirements.txt", "--output-file", candidate,
         cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
     if python_root.exists():
-        if not python.is_file() or not req.is_file() or requirements_content(req) != requirements_content(candidate):
-            raise SystemExit("Existing stage is incomplete or lock changed. Choose a new --stage; refusing overwrite.")
-        candidate.unlink()
+        info_path = stage / "runtime-info.json"
+        try:
+            info = json.loads(info_path.read_text()) if info_path.is_file() else {}
+            if (info.get("macos_minimum") not in (None, MACOS_MINIMUM)
+                    or info.get("arch") != "arm64"
+                    or not info.get("python", "").startswith("3.13.")
+                    or info.get("app_version") != PROJECT_VERSION
+                    or info.get("extras") != list(EXTRAS)
+                    or info.get("lock_sha256") != digest(ROOT / "uv.lock")
+                    or not python.is_file() or not req.is_file()
+                    or requirements_content(req) != requirements_content(candidate)):
+                raise SystemExit("Existing stage is incomplete or incompatible; refusing overwrite.")
+            # Older receipts did not record the target. Validate the actual binaries.
+            verify_macos_files(sorted(p for p in python_root.rglob("*") if mach_o(p)), MACOS_MINIMUM)
+        finally:
+            candidate.unlink(missing_ok=True)
     else:
         candidate.replace(req)
         managed = subprocess.check_output([uv, "python", "find", "3.13"], text=True).strip()
@@ -115,7 +136,8 @@ def prepare(stage, uv):
     # --target never touches the user's installed interpreter; only copied runtime files.
     site.mkdir(parents=True, exist_ok=True)
     run(uv, "pip", "install", "--python", python, "--target", site, "--require-hashes",
-        "--no-deps", "--only-binary", ":all:", "--link-mode", "copy", "-r", req, env=env)
+        "--no-deps", "--only-binary", ":all:",
+        "--link-mode", "copy", "-r", req, env=env)
     # Package the current source rather than copying a source checkout or a nonportable venv.
     with tempfile.TemporaryDirectory(prefix="m1-wheel-", dir=stage) as temp:
         project = Path(temp) / "project"
@@ -132,9 +154,10 @@ def prepare(stage, uv):
             "--link-mode", "copy", "--reinstall-package", "acemusic", wheel, env=env)
     run(uv, "pip", "check", "--python", python, env=env)
     probe_runtime(python, stage)
+    verify_macos_files(sorted(p for p in python_root.rglob("*") if mach_o(p)), MACOS_MINIMUM)
     (stage / "runtime-info.json").write_text(json.dumps({
         "python": subprocess.check_output([python, "-I", "-B", "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"], text=True).strip(),
-        "arch": "arm64", "extras": list(EXTRAS), "lock_sha256": digest(ROOT / "uv.lock"),
+        "arch": "arm64", "macos_minimum": MACOS_MINIMUM, "extras": list(EXTRAS), "lock_sha256": digest(ROOT / "uv.lock"),
         "wheel_sha256": wheel_sha, "source_sha256": source_digest(),
         "app_version": PROJECT_VERSION,
     }, indent=2) + "\n")
@@ -159,7 +182,7 @@ def mach_o(path):
 
 def embed(stage, app):
     info = json.loads((stage / "runtime-info.json").read_text())
-    if (info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64"
+    if (info.get("macos_minimum") != MACOS_MINIMUM or info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64"
             or not info["python"].startswith("3.13.") or info["app_version"] != PROJECT_VERSION
             or info.get("source_sha256") != source_digest()):
         raise SystemExit("Staged runtime does not match the current source, lock and architecture; prepare it again")

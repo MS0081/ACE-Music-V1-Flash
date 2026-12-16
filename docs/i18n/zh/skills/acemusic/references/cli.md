@@ -152,7 +152,7 @@ Options:
       --backend <backend>
           Audio backend; cpp renders audio in C++ [possible values: mlx, pytorch, cpp]
       --lm-backend <lm-backend>
-          Language model runtime; vLLM where installed, else the captured-graph runtime on an AMD GPU [possible values: mlx, vllm, transformers, cpp, nanovllm]
+          Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives [possible values: mlx, transformers, cpp]
       --lora <lora>
           Local LoRA .safetensors file or adapter folder
       --lora-scale <lora-scale>
@@ -160,7 +160,7 @@ Options:
       --loop-depth <loop-depth>
           Recurrent-block passes per token: 1, 2 (default), or 3
       --bits <bits>
-          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX, C++ and the captured-graph runtime default to 4; the captured-graph runtime follows a compressed-tensors checkpoint instead, when the model directory holds one; vLLM loads the compressed-tensors checkpoint of that width (--target, or MODELS/lm-int4 / lm-int8) [possible values: 4, 8, 16]
+          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX and C++ defaults to 4. [possible values: 4, 8, 16]
       --draft-text <draft-text>
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
@@ -253,7 +253,7 @@ Options:
       --backend <backend>
           Audio backend; cpp renders audio in C++ [possible values: mlx, pytorch, cpp]
       --lm-backend <lm-backend>
-          Language model runtime; vLLM where installed, else the captured-graph runtime on an AMD GPU [possible values: mlx, vllm, transformers, cpp, nanovllm]
+          Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives [possible values: mlx, transformers, cpp]
       --lora <lora>
           Local LoRA .safetensors file or adapter folder
       --lora-scale <lora-scale>
@@ -261,7 +261,7 @@ Options:
       --loop-depth <loop-depth>
           Recurrent-block passes per token: 1, 2 (default), or 3
       --bits <bits>
-          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX, C++ and the captured-graph runtime default to 4; the captured-graph runtime follows a compressed-tensors checkpoint instead, when the model directory holds one; vLLM loads the compressed-tensors checkpoint of that width (--target, or MODELS/lm-int4 / lm-int8) [possible values: 4, 8, 16]
+          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX and C++ defaults to 4. [possible values: 4, 8, 16]
       --draft-text <draft-text>
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
