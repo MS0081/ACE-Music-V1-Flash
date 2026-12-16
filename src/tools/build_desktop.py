@@ -49,6 +49,34 @@ def engine_package(package, output, base_url, target="aarch64-apple-darwin"):
     return descriptor
 
 
+def m1_bundle_plan(target, bundles, no_bundle=False):
+    """Tauri creates the app; the M1 packager supplies the mounted volume icon."""
+    if no_bundle:
+        return None, False
+    if "apple-darwin" not in target:
+        return bundles, False
+    choices = [part.strip() for part in bundles.split(",")] if bundles else ["app", "dmg"]
+    if "all" in choices:
+        choices = ["app", "dmg"]
+    if "dmg" not in choices:
+        return bundles, False
+    return ",".join(dict.fromkeys(["app", *(part for part in choices if part != "dmg")])), True
+
+
+def package_m1_disk_image(target, debug):
+    manifest = ROOT / "src/desktop/src-tauri/Cargo.toml"
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--manifest-path", str(manifest)],
+        cwd=ROOT / "src/desktop", text=True,
+    ))
+    bundle = Path(metadata["target_directory"]) / target / ("debug" if debug else "release") / "bundle"
+    app = bundle / "macos/M1-Music.app"
+    config = json.loads((manifest.parent / "tauri.conf.json").read_text())
+    output = bundle / "dmg" / f"M1-Music_{config['version']}_{target.split('-', 1)[0]}.dmg"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["/bin/bash", str(ROOT / "src/tools/package_m1_dmg.sh"), str(app), str(output)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Rust target triple; defaults to the build host")
@@ -128,7 +156,7 @@ def main():
         config["bundle"] = {"resources": resources}
     elif args.audiocpp_url or args.audiocpp_local or args.audiocpp_bundled:
         parser.error("Specify --audiocpp-dir to prepare the catalog")
-    bundles = args.bundles
+    bundles, m1_dmg = m1_bundle_plan(target, args.bundles, args.no_bundle)
     if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
         # With the updater's signing key, each installer gets a .sig file and macOS an
         # .app.tar.gz, which write_update_manifest.py lists in the release's latest.json.
@@ -153,6 +181,8 @@ def main():
     # Pass Cargo's lock requirement through the Tauri CLI to its build invocation.
     command.extend(["--", "--locked"])
     subprocess.run(command, cwd=ROOT / "src/desktop", check=True)
+    if m1_dmg:
+        package_m1_disk_image(target, args.debug)
 
 
 if __name__ == "__main__":

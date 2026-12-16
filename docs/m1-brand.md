@@ -1,0 +1,9 @@
+# M1-Music family artwork
+
+M1-Music follows the original M1 family standard documented by M1-TTS. The two 1024px transparent masters are in src/desktop/src-tauri/icons: m1-music-app.png and m1-music-installer.png. They adapt the existing M1-TTS masters (source revision a7a000dd19b49787260d890d1362accad482d04c), changing only the product-name bands. The M1 mark, neon frame, orbit, waveform and installer box/download arrow remain from the family artwork. The adapted renderer, src/tools/generate_m1_music_icons.swift, retains the original attribution.
+
+Original M1-TTS app master SHA-256: abc8628d271a9fcb80577e3f717fdb37c67d3f43cc74073ea93c6b1e8fcd9d81. Original installer ICNS SHA-256: 24058c13deede90cae4d73e23a431cfe07e3c529035ac85f8063e8b5b669462b. Extract its 1024px PNG with iconutil before running the renderer. Generate and verify the native derivatives using src/tools/build_m1_icons.sh --write or --check. The Tauri icon.png, icon.icns and icon.ico are derivatives of the app master; m1-music-installer.icns is the volume artwork.
+
+The app bundle name and previously selected bundle identifier are set in tauri.conf.json. On macOS, src/tools/build_desktop.py routes the default or explicit DMG request through src/tools/package_m1_dmg.sh after building the app. This produces the M1 family disk image: only M1-Music.app and Applications are visible, with .VolumeIcon.icns and Finder custom-volume-icon flag. It validates the input app's identity, icon and signature before copying and repeats icon/signature checks after mounting the compressed DMG. The icon belongs to the mounted volume; Finder's unmounted .dmg file icon is not guaranteed.
+
+The packager creates a local candidate, not a signed/notarized public installer. Developer ID signing, notarization, release validation, and update signing remain distinct release tasks. It never overwrites a preexisting DMG. Do not install a fixture package.

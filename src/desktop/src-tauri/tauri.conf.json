@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ACE Music",
+  "productName": "M1-Music",
   "version": "0.3.0",
-  "identifier": "ai.acemusic.desktop",
+  "identifier": "com.braindumplabs.m1music",
   "build": {
     "frontendDist": "../launcher"
   },
@@ -23,7 +23,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["app"],
     "externalBin": ["binaries/acemusic"],
     "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
     "windows": {

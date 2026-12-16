@@ -7,8 +7,25 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.build_desktop import engine_package
+from tools.build_desktop import engine_package, m1_bundle_plan
 from tools.plan_desktop_ci import build_matrix, FULL
+
+
+class M1DMGPlanTest(unittest.TestCase):
+    def test_macos_default_and_explicit_dmg_use_family_packager(self):
+        target = "aarch64-apple-darwin"
+        for choice in (None, "dmg", "app,dmg", "all"):
+            with self.subTest(choice=choice):
+                self.assertEqual(m1_bundle_plan(target, choice), ("app", True))
+
+    def test_app_only_and_compile_only_do_not_make_dmg(self):
+        target = "aarch64-apple-darwin"
+        self.assertEqual(m1_bundle_plan(target, "app"), ("app", False))
+        self.assertEqual(m1_bundle_plan(target, "dmg", True), (None, False))
+
+    def test_non_mac_packaging_is_unchanged(self):
+        self.assertEqual(m1_bundle_plan("x86_64-unknown-linux-gnu", "deb,rpm"), ("deb,rpm", False))
+        self.assertEqual(m1_bundle_plan("x86_64-pc-windows-msvc", "nsis"), ("nsis", False))
 
 
 class EnginePackageTest(unittest.TestCase):
