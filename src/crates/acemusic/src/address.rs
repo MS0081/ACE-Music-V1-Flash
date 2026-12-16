@@ -224,21 +224,20 @@ pub fn from_environment() -> Option<String> {
 /// The address a client talks to: the one the environment names, else the running
 /// service's, else the first port of the range with a service or with nothing on it.
 /// The flag says whether the user chose the address.
-pub fn locate() -> (String, bool) {
+pub fn locate() -> anyhow::Result<(String, bool)> {
     if let Some(explicit) = from_environment() {
-        return (explicit, true);
+        return Ok((explicit, true));
     }
     if let Some(running) = announced() {
         if !crate::m1_paths::installed() || is_acemusic(&running) {
-            return (running, false);
+            return Ok((running, false));
         }
     }
     let port = match first_usable(port_is_free, |port| is_acemusic(&url(port))) {
         Some(Found::Service(port) | Found::Free(port)) => port,
-        // Every port of the range is held by something else; the start will say so.
-        None => default_port(),
+        None => anyhow::bail!("No M1-Music service port is available; choose a free port."),
     };
-    (url(port), false)
+    Ok((url(port), false))
 }
 
 #[cfg(test)]

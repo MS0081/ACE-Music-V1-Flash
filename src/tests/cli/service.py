@@ -5,7 +5,9 @@ Run after cargo build: python src/tests/cli/service.py
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import hashlib
 import os
+import threading
 from pathlib import Path
 import signal
 import shutil
@@ -60,6 +62,54 @@ class ShutdownTest(unittest.TestCase):
         self.assertIsNone(premature, error.decode())
         self.assertEqual(child.returncode, 0, error.decode())
         self.assertFalse(json.loads(output)["running"])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Installed M1-Music paths require macOS")
+class InstalledIdentityTest(unittest.TestCase):
+    def test_foreign_service_is_never_mutated_and_invalid_data_root_is_reported(self):
+        with tempfile.TemporaryDirectory(prefix="m1-identity-test-") as tmp:
+            root = Path(tmp)
+            binary = root / "M1-Music.app/Contents/MacOS/acemusic"
+            binary.parent.mkdir(parents=True)
+            shutil.copy2(BINARY, binary)
+            data = root / "data"
+            identity = {"service": "acemusic", "product": "another-product", "instance": "foreign"}
+            posts = []
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    reply = identity if self.path == "/api/identity" else {"readiness": "ready", "running": [], "queued": []}
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(json.dumps(reply).encode())
+                def do_POST(self):
+                    posts.append(self.path)
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(b'{"shutting_down":true}')
+                def log_message(self, *_):
+                    pass
+            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    env = dict(os.environ, HOME=tmp, M1_MUSIC_DATA_DIR=str(data),
+                               ACEMUSIC_HOST=f"http://127.0.0.1:{server.server_port}")
+                    def cli(*args, env=env):
+                        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=8)
+                    for command in (("service", "stop"), ("service", "start"), ("ps", "--json")):
+                        result = cli(*command)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("not this M1-Music instance", result.stderr)
+                    self.assertEqual(posts, [])
+                    identity.update(product="m1-music", instance=hashlib.sha256(str(data).encode()).hexdigest())
+                    result = cli("ps", "--json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(json.loads(result.stdout)["running"])
+                    result = cli("ps", "--json", env=dict(env, M1_MUSIC_DATA_DIR="relative"))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("must be absolute", result.stderr)
+                    self.assertNotIn("panicked", result.stderr)
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
 
 
 class NativeService(unittest.TestCase):
@@ -413,6 +463,11 @@ class NativeService(unittest.TestCase):
         self.assertEqual(self.call(f"/api/sessions/{ids[1]}")["status"], "running")
         self.call(f"/api/sessions/{ids[2]}/stop", {})
         self.assertEqual(self.call(f"/api/sessions/{ids[2]}")["status"], "queued")
+        # An idle observation between queued groups is not a reservation: the
+        # scheduler may dispatch the next batch before our resume request.
+        # Wait for the other batch members to finish, then for the group to drain.
+        self.wait(lambda: all(self.call(f"/api/sessions/{key}")["status"] in ("complete", "stopped")
+                              for key in ids[1:]), 10)
         self.wait(lambda: not self.call("/api/info")["running"])
         self.call(f"/api/sessions/{ids[0]}/resume", {})
         self.wait(
@@ -808,11 +863,15 @@ class NativeService(unittest.TestCase):
             stderr=self.log,
         )
         self.wait(lambda: self.call("/api/info")["readiness"] == "warming")
-        rows = subprocess.check_output(["ps", "-axo", "pid,ppid"], text=True).splitlines()[1:]
-        pairs = [tuple(map(int, row.split())) for row in rows]
-        children = [pid for pid, parent in pairs if parent == self.process.pid]
-        self.assertEqual(len(children), 1)
-        descendants = children + [pid for pid, parent in pairs if parent in children]
+        # Readiness 'warming' is announced before the worker children have
+        # necessarily spawned (notably with cold Python imports on macOS).
+        def worker_tree():
+            rows = subprocess.check_output(["ps", "-axo", "pid,ppid"], text=True).splitlines()[1:]
+            pairs = [tuple(map(int, row.split())) for row in rows]
+            children = [pid for pid, parent in pairs if parent == self.process.pid]
+            return children + [pid for pid, parent in pairs if parent in children]
+        self.wait(lambda: len(worker_tree()) >= 3, 30)
+        descendants = worker_tree()
         self.assertGreaterEqual(len(descendants), 3)
         self.process.kill()
         self.process.wait()

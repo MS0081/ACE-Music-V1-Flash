@@ -267,6 +267,11 @@ impl Addons {
         progress: &mut dyn FnMut(&Progress),
         mut log: impl FnMut(&str),
     ) -> Result<()> {
+        if crate::m1_paths::installed() && self.sheetsage2 && !sheet_ready(root) {
+            bail!(
+                "SheetSage2's separate Python environment is not part of M1-Music's embedded Python 3.13. Use a previously prepared SheetSage2 folder; automatic installation is disabled until compatibility is verified."
+            );
+        }
         self.download(root, hf_token, cancel, progress)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(fetch::Cancelled.into());
@@ -286,7 +291,7 @@ impl Addons {
                 prepared.push(profile);
             }
         }
-        if self.sheetsage2 && !cancel.load(Ordering::Relaxed) {
+        if self.sheetsage2 && !crate::m1_paths::installed() && !cancel.load(Ordering::Relaxed) {
             install_sheetsage2(root, &mut log)?;
         }
         if cancel.load(Ordering::Relaxed) {

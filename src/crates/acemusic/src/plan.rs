@@ -506,6 +506,27 @@ pub fn for_rocm(os: &str, total_bytes: u64, free_bytes: Option<u64>) -> Plan {
     }
 }
 
+/// Use the actual installed unified memory as well as chip throughput. These
+/// conservative recommendations are not measurements of every model on small Macs.
+fn apple_for_memory(chip: &str, total: u64, available: Option<u64>) -> Plan {
+    let mut plan = for_apple(chip);
+    if total > 0 && total <= 16 * GIB {
+        plan.staged = true;
+        plan.basis = Basis::Estimate;
+        plan.notes.push(format!(
+            "{:.0} GiB unified memory: use staged inference to avoid concurrent model allocations. Actual model fit depends on memory available to M1-Music.",
+            total as f64 / GIB as f64
+        ));
+    }
+    if let Some(available) = available.filter(|free| *free < 8 * GIB) {
+        plan.notes.push(format!(
+            "Only {:.1} GiB of unified memory is currently available; close other applications before model loading.",
+            available as f64 / GIB as f64
+        ));
+    }
+    plan
+}
+
 /// The plan for this computer, or None where the service's own defaults apply: computers
 /// with neither an NVIDIA GPU, Apple silicon nor an AMD GPU.
 pub fn recommend(hardware: &Hardware) -> Option<Plan> {
@@ -517,7 +538,11 @@ pub fn recommend(hardware: &Hardware) -> Option<Plan> {
             gpu.free_bytes,
             gpu.family,
         )),
-        "apple" => Some(for_apple(&gpu.name)),
+        "apple" => Some(apple_for_memory(
+            &gpu.name,
+            hardware.ram_bytes.unwrap_or(gpu.total_bytes),
+            gpu.free_bytes,
+        )),
         "amd" => Some(for_rocm(hardware.os, gpu.total_bytes, gpu.free_bytes)),
         // A Moore Threads card runs a MUSA environment the user prepares with pip, not the
         // locked CUDA one. No row is measured for it, so this returns nothing; the launcher
@@ -757,6 +782,25 @@ mod tests {
             assert!(!plan.low_vram && !plan.split_vocab && !plan.decoder_half);
         }
         assert_eq!(plan(10.0, Family::Ampere).runtime, Runtime::Vllm);
+    }
+
+    #[test]
+    fn apple_memory_constrained_chips_use_staged_inference() {
+        let small = apple_for_memory("Apple M5 Max", 16 * GIB, Some(6 * GIB));
+        assert!(small.staged);
+        assert!(
+            small
+                .notes
+                .iter()
+                .any(|note| note.contains("16 GiB unified"))
+        );
+        assert!(
+            small
+                .notes
+                .iter()
+                .any(|note| note.contains("currently available"))
+        );
+        assert!(!apple_for_memory("Apple M5 Max", 64 * GIB, None).staged);
     }
 
     #[test]

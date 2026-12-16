@@ -60,23 +60,43 @@ def read_tags(data: bytes) -> dict:
 def decode_audio(data: bytes) -> np.ndarray:
     """An uploaded audio file as 48 kHz stereo float32, the form the player streams.
 
-    libsndfile reads WAV, FLAC, MP3 and Ogg; other formats (M4A/AAC) go through FFmpeg.
+    libsndfile reads WAV, FLAC, MP3 and Ogg. macOS AudioToolbox handles M4A/AAC
+    through the built-in afconvert; other supported formats can fall back to FFmpeg.
     """
     try:
         audio, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
     except soundfile.LibsndfileError:
-        ffmpeg = shutil.which("ffmpeg", path=tool_path())
-        if not ffmpeg:
-            raise ValueError("This audio format needs FFmpeg; install it, or upload WAV, FLAC or MP3")
-        # Files, not pipes: an M4A keeps its index at the end, which FFmpeg cannot seek to in a pipe.
+        # Files, not pipes: an M4A keeps its index at the end. Use Apple's
+        # native decoder first, without PATH or a separate user installation.
         with TemporaryDirectory() as temp:
             source, decoded = Path(temp) / "upload", Path(temp) / "upload.wav"
             source.write_bytes(data)
-            done = subprocess.run(
-                [ffmpeg, "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)], capture_output=True
-            )
-            if done.returncode != 0:
-                raise ValueError("The file could not be read as audio")
+            converted = False
+            if platform.system() == "Darwin":
+                try:
+                    done = subprocess.run(
+                        ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEF32", str(source), str(decoded)],
+                        capture_output=True, timeout=120,
+                    )
+                    converted = done.returncode == 0 and decoded.is_file()
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if not converted:
+                ffmpeg = shutil.which("ffmpeg", path=tool_path())
+                if not ffmpeg:
+                    if platform.system() == "Darwin":
+                        raise ValueError("The file could not be read as audio")
+                    raise ValueError("This audio format needs FFmpeg; install it, or upload WAV, FLAC or MP3")
+                decoded.unlink(missing_ok=True)
+                try:
+                    done = subprocess.run(
+                        [ffmpeg, "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)],
+                        capture_output=True, timeout=120,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise ValueError("The file could not be read as audio") from error
+                if done.returncode != 0:
+                    raise ValueError("The file could not be read as audio")
             audio, rate = soundfile.read(str(decoded), dtype="float32", always_2d=True)
     if not len(audio):
         raise ValueError("The audio file is empty")

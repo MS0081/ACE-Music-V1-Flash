@@ -53,7 +53,7 @@ impl Launcher {
     pub fn new() -> Result<Self> {
         // The address the environment names, else the running service's, else the first
         // port of the default range that has a service or nothing on it.
-        let url = service_url(&acemusic::address::locate().0)?;
+        let url = service_url(&acemusic::address::locate()?.0)?;
         let exe = std::env::current_exe()?;
         // Tauri places its external binary next to the app executable on every
         // desktop platform. Cargo's debug binaries use the same sibling layout.

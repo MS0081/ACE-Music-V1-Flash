@@ -1,6 +1,7 @@
 //! The settings file shared by the service, the command line and the desktop launcher:
 //! the model and song folders, the launch choices and whether setup has been completed.
 use anyhow::{Context, Result, bail};
+use fs2::FileExt;
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 
@@ -59,9 +60,25 @@ fn retain_launch_fields(saved: &mut Value) {
 }
 
 /// Replace the given top-level fields and keep the others; a null removes a field.
+fn lock_settings(path: &std::path::Path) -> io::Result<fs::File> {
+    fs::create_dir_all(path.parent().expect("the settings file has a folder"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock_exclusive()?;
+    Ok(lock)
+}
+
 pub fn merge(values: &Value) -> io::Result<()> {
     let path = path();
-    fs::create_dir_all(path.parent().expect("the settings file has a folder"))?;
+    let _lock = lock_settings(&path)?;
+    merge_locked(&path, values)
+}
+
+fn merge_locked(path: &std::path::Path, values: &Value) -> io::Result<()> {
     let mut saved = read();
     for (key, value) in values.as_object().into_iter().flatten() {
         if value.is_null() {
@@ -74,8 +91,14 @@ pub fn merge(values: &Value) -> io::Result<()> {
         }
     }
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)?;
-    fs::rename(temporary, path)
+    let result = (|| {
+        fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)?;
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Keep the last working selection until the new executor reports ready.
@@ -113,6 +136,8 @@ impl ModelSwitch {
 
     /// Ignore a late response from an older launch after a newer edit.
     pub fn finish(&self, success: bool) -> io::Result<bool> {
+        let path = path();
+        let _lock = lock_settings(&path)?;
         if Self::pending(&read()).as_ref() != Some(self) {
             return Ok(false);
         }
@@ -122,7 +147,7 @@ impl ModelSwitch {
             Self::selection(&self.previous)
         };
         update["pending_model"] = Value::Null;
-        merge(&update)?;
+        merge_locked(&path, &update)?;
         Ok(true)
     }
 }

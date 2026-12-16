@@ -48,7 +48,17 @@ def main():
     parser.add_argument("--apply", action="store_true", help="Actually remove listed paths; otherwise preview only")
     args = parser.parse_args()
     home = Path.home()
-    root = home / "Library/Application Support/M1-Music"
+    default_root = home / "Library/Application Support/M1-Music"
+    root = Path(os.environ.get("M1_MUSIC_DATA_DIR", str(default_root)))
+    if not root.is_absolute():
+        raise SystemExit("M1_MUSIC_DATA_DIR must be absolute")
+    if root != default_root:
+        print(f"Custom M1-Music data root: {root}")
+        print("Custom directories may contain unrelated user files. Automatic deletion is disabled for this root.")
+        print("No files removed. Review the custom data directory manually.")
+        if args.apply:
+            raise SystemExit(1)
+        return
     paths = plan(root, home, args.keep_media)
     print("Only these app-owned paths can be removed; custom external model/music folders are never removed:")
     for path in paths:

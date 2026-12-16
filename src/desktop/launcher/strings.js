@@ -9,7 +9,7 @@ const STRINGS = {
     "back": "Back",
 
     "computer.title": "Here is what this computer has",
-    "computer.lead": "ACE Music makes songs on your own computer. How it runs the models depends mostly on the graphics card's memory.",
+    "computer.lead": "M1-Music makes songs on your own computer. How it runs the models depends mostly on the graphics card's memory.",
     "hardware.system": "System",
     "hardware.memory": "Memory",
     "hardware.other": "Another graphics card",
@@ -196,7 +196,7 @@ const STRINGS = {
     "back": "上一步",
 
     "computer.title": "这台电脑的配置",
-    "computer.lead": "ACE Music 在你自己的电脑上生成歌曲。模型怎么运行，主要取决于显卡的显存大小。",
+    "computer.lead": "M1-Music 在你自己的电脑上生成歌曲。模型怎么运行，主要取决于显卡的显存大小。",
     "hardware.system": "系统",
     "hardware.memory": "内存",
     "hardware.other": "另一块显卡",

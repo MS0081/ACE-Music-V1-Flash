@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <link rel="icon" type="image/jpeg" href="/logo.jpg">
+  <link rel="icon" type="image/png" href="/m1-logo.png">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>ACE Music V1 Flash</title>
+  <title>M1-Music</title>
   <script>if (location.protocol === "file:") document.documentElement.classList.add("local-file");</script>
   <style>
     #file-launch { display:none }
@@ -18,7 +18,7 @@
 </head>
 <body>
   <section id="file-launch">
-    <h1>ACE Music</h1>
+    <h1>M1-Music</h1>
     <p id="file-intro">This is the source page. Start the local service to open your library, benchmark your computer and view the full report.</p>
     <p><a id="file-open" href="http://127.0.0.1:23765/#profile">Open the local performance profile</a></p>
     <p><code dir="ltr">acemusic serve</code> · <span id="file-port">If you chose a different port, open the address printed in the terminal.</span></p>
@@ -52,7 +52,7 @@
     </div>
   </aside>
   <header class="top">
-    <a class="brand" href="https://acemusic.ai/" target="_blank" rel="noopener"><img src="/logo.jpg" alt="" width="30" height="30"><strong>ACE Music</strong><span class="edition" id="flash-edition">v1 Flash</span></a>
+    <a class="brand" href="https://github.com/MS0081/ACE-Music-V1-Flash" target="_blank" rel="noopener"><img src="/m1-logo.png" alt="" width="30" height="30"><strong>M1-Music</strong><span class="edition" id="flash-edition">v1 Flash</span></a>
     <a class="online" href="https://acemusic.ai/" target="_blank" rel="noopener"><span data-i18n="links.online">体验线上版</span><span aria-hidden="true">↗</span></a>
     <details class="model" id="model-chip" data-state="connecting">
       <summary><span class="lamp" aria-hidden="true"></span><span id="model-state" data-i18n="model.connecting">连接中</span><span id="backend" class="model-parts"></span></summary>
@@ -619,7 +619,7 @@
                 <li><span data-i18n="cover.setup.env">在同一文件夹里建 Python 3.10 或 3.11 环境，装好依赖。电脑上还需要有 FFmpeg。</span>
                   <pre><code>python3.11 -m venv .venv
   .venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt</code></pre>
-                  <p class="hint" data-i18n="cover.setup.cuda">NVIDIA 显卡：PyTorch 按 SheetSage2 页面说明从 CUDA 源安装。Windows 下环境里的 Python 在 .venv\Scripts\python.exe。</p></li>
+                  <p class="hint">SheetSage2 · macOS / Apple Silicon</p></li>
                 <li><span data-i18n="cover.setup.folder">填入这个文件夹，检查安装：</span>
                   <div class="inline"><input dir="ltr" id="cover-folder" type="text" spellcheck="false" autocomplete="off" data-i18n-attr="placeholder:cover.setup.folder.placeholder"><button type="button" id="cover-check" data-i18n="cover.setup.check">检查</button></div></li>
               </ol>

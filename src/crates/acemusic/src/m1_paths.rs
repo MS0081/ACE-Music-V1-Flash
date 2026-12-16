@@ -31,14 +31,36 @@ pub fn bundled_python() -> Option<PathBuf> {
     contents().map(|p| p.join("Resources/m1-runtime/python/bin/python3.13"))
 }
 
+fn data_root_for(override_path: Option<PathBuf>, home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    if let Some(path) = override_path {
+        anyhow::ensure!(path.is_absolute(), "M1_MUSIC_DATA_DIR must be absolute");
+        return Ok(path);
+    }
+    let home = home
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| anyhow::anyhow!("M1-Music requires an absolute user home directory"))?;
+    Ok(home.join("Library/Application Support/M1-Music"))
+}
+
+fn configured_data_root() -> anyhow::Result<PathBuf> {
+    data_root_for(
+        env::var_os("M1_MUSIC_DATA_DIR").map(PathBuf::from),
+        env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// Validate before doing any I/O; invalid installation paths never fall back to
+/// the upstream application's settings or panic in a background thread.
+pub fn validate() -> anyhow::Result<()> {
+    if installed() {
+        configured_data_root()?;
+    }
+    Ok(())
+}
+
 pub fn data_root() -> Option<PathBuf> {
     contents()?;
-    if let Some(path) = env::var_os("M1_MUSIC_DATA_DIR").map(PathBuf::from) {
-        assert!(path.is_absolute(), "M1_MUSIC_DATA_DIR must be absolute");
-        return Some(path);
-    }
-    let home = env::var_os("HOME").expect("M1-Music requires a user home directory");
-    Some(PathBuf::from(home).join("Library/Application Support/M1-Music"))
+    configured_data_root().ok()
 }
 
 pub fn instance() -> Option<String> {
@@ -65,6 +87,17 @@ pub fn configure_command(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_data_directories_are_reported_without_panicking() {
+        assert!(data_root_for(Some(PathBuf::from("relative")), None).is_err());
+        assert!(data_root_for(None, None).is_err());
+        assert!(data_root_for(None, Some(PathBuf::from("relative"))).is_err());
+        assert_eq!(
+            data_root_for(Some(PathBuf::from("/tmp/m1-instance")), None).unwrap(),
+            PathBuf::from("/tmp/m1-instance")
+        );
+    }
+
     #[test]
     fn packaged_binary_paths_are_relative_to_the_app() {
         assert_eq!(

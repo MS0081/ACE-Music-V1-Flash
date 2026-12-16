@@ -2662,7 +2662,7 @@ const showLaunch=(found)=>{
   $("launch-precision").closest("label").hidden=mlx;
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).closest("label").hidden=mlx; });
   $("launch-audio_vram_gib").closest("label").hidden=mlx;
-  $("launch-vllm").hidden=mlx;
+  $("launch-vllm").hidden=mlx || found.hardware?.os==="macos";
   $("launch-recommended").textContent=parts.join(" · ");
   // "Recommended" names the precision it stands for; the empty memory fields show theirs.
   const recommended=$("launch-precision").options[0];

@@ -99,7 +99,7 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
     )?;
     let application = Submenu::with_items(
         app,
-        "ACE Music",
+        "M1-Music",
         true,
         &[&updates, &setup, &reconnect, &reveal, &stop],
     )?;
@@ -195,20 +195,27 @@ fn leave(app: &AppHandle) {
     if !launcher.begin_exit() {
         return;
     }
-    app.state::<Arc<models::Downloads>>().stop();
+    let downloads = Arc::clone(app.state::<Arc<models::Downloads>>().inner());
+    downloads.stop();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
     let app = app.clone();
-    std::thread::spawn(move || match launcher.stop_for_exit() {
-        Ok(()) => app.exit(0),
-        Err(error) => {
-            launcher.cancel_exit();
-            show_window(&app);
-            let text = app
-                .state::<Current>()
-                .text("stop_failed", &format!("{error:#}"));
-            app.dialog().message(text).title("M1-Music").blocking_show();
+    std::thread::spawn(move || {
+        match downloads
+            .stop_for_exit()
+            .and_then(|()| launcher.stop_for_exit())
+        {
+            Ok(()) => app.exit(0),
+            Err(error) => {
+                downloads.cancel_exit();
+                launcher.cancel_exit();
+                show_window(&app);
+                let text = app
+                    .state::<Current>()
+                    .text("stop_failed", &format!("{error:#}"));
+                app.dialog().message(text).title("M1-Music").blocking_show();
+            }
         }
     });
 }
@@ -334,6 +341,10 @@ fn require_launcher(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
+    if let Err(error) = acemusic::m1_paths::validate() {
+        eprintln!("M1-Music cannot start: {error:#}");
+        std::process::exit(1);
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
@@ -392,7 +403,7 @@ fn main() {
             // The tray icon: a click shows the window, its menu (from build_menus) shows it
             // or quits.
             let mut tray = TrayIconBuilder::with_id("main")
-                .tooltip("ACE Music")
+                .tooltip("M1-Music")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -418,7 +429,7 @@ fn main() {
             let setup = app.handle().clone();
             let updates = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("ACE Music")
+                .title("M1-Music")
                 .inner_size(1280.0, 850.0)
                 .min_inner_size(800.0, 600.0)
                 // Tauri's native drop handler claims every drag over the window, so the
@@ -526,7 +537,7 @@ fn main() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("Could not start ACE Music desktop")
+        .expect("Could not start M1-Music desktop")
         .run(|app, event| {
             match event {
                 // Native Quit (e.g. from the Dock) has no explicit exit code.

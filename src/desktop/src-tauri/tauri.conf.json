@@ -25,17 +25,13 @@
     "active": true,
     "targets": ["app"],
     "externalBin": ["binaries/acemusic"],
-    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
-    "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller" },
-      "nsis": { "installMode": "currentUser" }
-    }
+    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "macOS": { "minimumSystemVersion": "26.2" }
   },
   "plugins": {
     "updater": {
       "pubkey": "",
-      "endpoints": ["https://github.com/MS0081/ACE-Music-V1-Flash/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
+      "endpoints": ["https://github.com/MS0081/ACE-Music-V1-Flash/releases/latest/download/latest.json"]
     }
   }
 }

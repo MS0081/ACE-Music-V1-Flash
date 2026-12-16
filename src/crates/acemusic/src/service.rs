@@ -32,7 +32,7 @@ fn connection_refused(error: &anyhow::Error) -> bool {
 
 impl Service {
     pub fn new() -> Result<Self> {
-        let (host, explicit) = acemusic::address::locate();
+        let (host, explicit) = acemusic::address::locate()?;
         Self::from_host(host, explicit)
     }
 
@@ -61,6 +61,20 @@ impl Service {
             Some(url::Host::Ipv6(address)) => address.is_loopback(),
             None => false,
         };
+        if acemusic::m1_paths::installed() {
+            if !loopback
+                || url.scheme() != "http"
+                || url.path() != "/"
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                bail!("M1-Music requires a local HTTP service address");
+            }
+            // Explicit addresses and responses must not redirect a local client to another service.
+            config = config.max_redirects(0);
+        }
         if loopback {
             config = config.proxy(None);
         }
@@ -79,6 +93,9 @@ impl Service {
         body: Option<&Value>,
         timeout: Option<Duration>,
     ) -> Result<Response<Body>> {
+        if path != "/api/identity" {
+            self.verify_instance()?;
+        }
         let url = format!("{}{path}", self.host);
         let response = if method == "GET" {
             self.agent
@@ -97,6 +114,30 @@ impl Service {
         }
         .with_context(|| format!("could not reach the ACE Music service at {}", self.host))?;
         self.check(response, method, path)
+    }
+
+    /// The installed product never sends commands to a different application or
+    /// data instance, even with an explicitly configured or newly reused port.
+    fn verify_instance(&self) -> Result<()> {
+        let Some(instance) = acemusic::m1_paths::instance() else {
+            return Ok(());
+        };
+        let mut response =
+            self.response("GET", "/api/identity", None, Some(Duration::from_secs(3)))?;
+        if !response.status().is_success() {
+            bail!("The service at {} is not this M1-Music instance", self.host);
+        }
+        let identity: Value = response
+            .body_mut()
+            .read_json()
+            .context("The listener did not return an M1-Music service identity")?;
+        if identity["service"] != "acemusic"
+            || identity["product"] != "m1-music"
+            || identity["instance"] != instance
+        {
+            bail!("The service at {} is not this M1-Music instance", self.host);
+        }
+        Ok(())
     }
 
     fn check(
@@ -152,11 +193,17 @@ impl Service {
             Err(error) if connection_refused(&error) => Ok(None),
             // Something answers, but not as this service does: say whose port it is
             // instead of repeating that program's reply.
-            Err(_) if self.explicit && !acemusic::address::is_acemusic(&self.host) => bail!(
-                "{} is answered by another program, not by an ACE Music service. \
+            Err(_)
+                if !acemusic::m1_paths::installed()
+                    && self.explicit
+                    && !acemusic::address::is_acemusic(&self.host) =>
+            {
+                bail!(
+                    "{} is answered by another program, not by an ACE Music service. \
                  Choose a free port with --port or ACEMUSIC_HOST, or leave both unset and one is found.",
-                self.host
-            ),
+                    self.host
+                )
+            }
             Err(error) => Err(error),
         }
     }
@@ -229,6 +276,7 @@ impl Service {
     }
 
     pub fn upload(&self, file: &str) -> Result<Value> {
+        self.verify_instance()?;
         let path = std::path::Path::new(file);
         if !path.is_file() {
             bail!("No file at {file}");

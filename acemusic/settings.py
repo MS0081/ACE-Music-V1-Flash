@@ -7,7 +7,11 @@ saved value, and the saved value over the default inside this repository.
 
 import json
 import os
+import tempfile
 from pathlib import Path
+
+if os.name == "posix":
+    import fcntl
 
 _M1_ROOT = os.environ.get("M1_MUSIC_DATA_DIR")
 CONFIG = (Path(_M1_ROOT) / "config" if _M1_ROOT else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "acemusic")
@@ -33,7 +37,23 @@ def saved():
 def update(**values):
     """Change some settings and keep the others."""
     FILE.parent.mkdir(parents=True, exist_ok=True)
-    FILE.write_text(json.dumps({**saved(), **values}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Match Rust's settings.lock flock on macOS. Keep the entire read/modify/write
+    # transaction under that lock; readers always see an atomic replacement.
+    with FILE.with_suffix(".lock").open("a+b") as lock:
+        if os.name == "posix":
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=FILE.parent, prefix="settings-", suffix=".tmp", delete=False
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump({**saved(), **values}, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            os.replace(temporary, FILE)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def save(models, audio):

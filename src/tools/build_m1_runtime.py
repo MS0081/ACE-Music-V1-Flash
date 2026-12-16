@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import re
+import plistlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTRAS = ("mlx", "audiocpp", "pytorch", "yue2", "step15", "step10")
@@ -29,6 +30,57 @@ def run(*args, **kwargs):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def source_digest(root=ROOT):
+    """Hash precisely the business tree and metadata used for the wheel."""
+    files = [root / "pyproject.toml", root / "LICENSE"]
+    files.extend(p for p in (root / "acemusic").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    checksum = hashlib.sha256()
+    for path in sorted(files):
+        checksum.update(path.relative_to(root).as_posix().encode() + b"\0")
+        checksum.update(bytes.fromhex(digest(path)))
+    return checksum.hexdigest()
+
+
+def prune_foreign_runtime(python):
+    """Remove only known Windows-only templates/binaries from the copied Mac runtime."""
+    site = python / "lib/python3.13/site-packages"
+    patterns = (
+        (site / "pip", {".exe"}),
+        (site / "setuptools", {".exe"}),
+        (site / "_sounddevice_data/portaudio-binaries", {".dll"}),
+        (python / "lib/python3.13/idlelib", {".bat"}),
+        (python / "lib/python3.13/ctypes", {".bat"}),
+        (python / "lib/python3.13/venv", {".ps1"}),
+    )
+    removed = []
+    for directory, suffixes in patterns:
+        for path in directory.rglob("*"):
+            if path.is_file() and not path.is_symlink() and path.suffix.lower() in suffixes:
+                removed.append(path.relative_to(python).as_posix())
+                path.unlink()
+    return removed
+
+
+def verify_macos_minimum(app, files):
+    """Never advertise an older OS than the linked Mach-O objects require."""
+    with (app / "Contents/Info.plist").open("rb") as stream:
+        advertised = plistlib.load(stream)["LSMinimumSystemVersion"]
+    def version(value):
+        parts = tuple(int(part) for part in value.split("."))
+        return parts + (0,) * (3 - len(parts))
+    highest = version(advertised)
+    exceeded = []
+    for path in files:
+        lines = subprocess.check_output(["/usr/bin/vtool", "-show-build", str(path)], text=True)
+        for minimum in re.findall(r"^\s*minos\s+(\d+(?:\.\d+)+)", lines, re.M):
+            if version(minimum) > highest:
+                exceeded.append((path.name, minimum))
+    if exceeded:
+        raise SystemExit(f"Mach-O requires newer macOS than {advertised}: {exceeded}")
+    print("Native minOS verified against", advertised)
+
 
 def requirements_content(path):
     return "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#")).strip()
@@ -83,7 +135,7 @@ def prepare(stage, uv):
     (stage / "runtime-info.json").write_text(json.dumps({
         "python": subprocess.check_output([python, "-I", "-B", "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"], text=True).strip(),
         "arch": "arm64", "extras": list(EXTRAS), "lock_sha256": digest(ROOT / "uv.lock"),
-        "wheel_sha256": wheel_sha,
+        "wheel_sha256": wheel_sha, "source_sha256": source_digest(),
         "app_version": PROJECT_VERSION,
     }, indent=2) + "\n")
     print("M1 embedded runtime staged:", stage)
@@ -107,8 +159,10 @@ def mach_o(path):
 
 def embed(stage, app):
     info = json.loads((stage / "runtime-info.json").read_text())
-    if info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64" or not info["python"].startswith("3.13.") or info["app_version"] != PROJECT_VERSION:
-        raise SystemExit("Staged runtime does not match the current lock and architecture")
+    if (info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64"
+            or not info["python"].startswith("3.13.") or info["app_version"] != PROJECT_VERSION
+            or info.get("source_sha256") != source_digest()):
+        raise SystemExit("Staged runtime does not match the current source, lock and architecture; prepare it again")
     if os.environ.get("TAURI_SIGNING_PRIVATE_KEY") or os.environ.get("APPLE_SIGNING_IDENTITY", "-") != "-":
         raise SystemExit("Embedded runtime currently supports local ad-hoc candidates only; public signing must run after embedding.")
     target = app / "Contents/Resources/m1-runtime"
@@ -118,9 +172,12 @@ def embed(stage, app):
     run("/usr/bin/ditto", stage / "python", target / "python")
     shutil.copy2(stage / "runtime-info.json", target / "runtime-info.json")
     shutil.copy2(ROOT / "src/tools/m1_uninstall.py", target / "m1_uninstall.py")
+    removed = prune_foreign_runtime(target / "python")
+    print("Removed Windows-only runtime files:", len(removed), flush=True)
     # Sign each actual native object before sealing the outer app. Wheel .so and dylib
     # signatures must remain valid after relocation. This is not public notarization.
     files = sorted(p for p in (target / "python").rglob("*") if mach_o(p))
+    verify_macos_minimum(app, files + sorted(p for p in (app / "Contents/MacOS").iterdir() if mach_o(p)))
     print("Signing embedded native objects:", len(files), flush=True)
     for file in files:
         run("/usr/bin/codesign", "--force", "--sign", "-", file, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

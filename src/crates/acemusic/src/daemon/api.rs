@@ -178,8 +178,8 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
     let limit = if path == "/api/library/upload" {
         300_000_000
     } else if path.ends_with("/cover") {
-        // The cover route takes images of any size.
-        usize::MAX
+        // Cover images are buffered in memory. Keep even concurrent requests bounded.
+        16_000_000
     } else {
         64_000
     };

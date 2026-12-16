@@ -450,6 +450,7 @@ fn update(json: bool) -> anyhow::Result<i32> {
 }
 
 fn run() -> anyhow::Result<i32> {
+    acemusic::m1_paths::validate()?;
     let matches = args::parser().get_matches();
     if matches.get_flag("version") {
         println!(
