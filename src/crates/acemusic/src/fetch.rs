@@ -61,7 +61,6 @@ impl Source {
 
 fn home() -> PathBuf {
     env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
 }
@@ -279,55 +278,6 @@ impl std::fmt::Display for Unreachable {
 }
 impl std::error::Error for Unreachable {}
 
-/// "host:port" out of the Windows setting, which is that or "http=host:port;https=…".
-/// Tested on every platform; used on Windows only.
-#[cfg(any(windows, test))]
-fn proxy_server(setting: &str) -> Option<String> {
-    let entries: Vec<&str> = setting.split(';').map(str::trim).collect();
-    let named = |scheme: &str| {
-        entries
-            .iter()
-            .find_map(|entry| entry.strip_prefix(scheme)?.strip_prefix('='))
-    };
-    let server = named("https").or(named("http")).or(entries
-        .first()
-        .copied()
-        .filter(|entry| !entry.contains('=')))?;
-    let server = server.trim_start_matches("http://");
-    (!server.is_empty()).then(|| format!("http://{server}"))
-}
-
-#[cfg(windows)]
-fn system_proxy() -> Option<ureq::Proxy> {
-    use std::os::windows::process::CommandExt;
-    // The proxy set in Windows' settings: a program started from the desktop has no
-    // HTTPS_PROXY, and the browser the user downloads with follows this one.
-    let output = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        ])
-        .creation_flags(0x0800_0000) // no console window
-        .output()
-        .ok()?;
-    let listing = String::from_utf8_lossy(&output.stdout);
-    let value = |name: &str| {
-        listing.lines().find_map(|line| {
-            let mut fields = line.split_whitespace();
-            (fields.next()? == name).then(|| fields.nth(1).map(str::to_string))?
-        })
-    };
-    if value("ProxyEnable")?
-        .trim_start_matches("0x")
-        .parse::<u32>()
-        .ok()?
-        == 0
-    {
-        return None;
-    }
-    ureq::Proxy::new(&proxy_server(&value("ProxyServer")?)?).ok()
-}
-
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_proxy;
 
@@ -336,17 +286,12 @@ pub fn proxy() -> Option<ureq::Proxy> {
     mac_proxy::proxy("HTTPS")
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn system_proxy() -> Option<ureq::Proxy> {
-    None
-}
-
 /// The proxy to download through: the usual variables, else the system's setting.
 #[cfg(not(target_os = "macos"))]
 pub fn proxy() -> Option<ureq::Proxy> {
     static FOUND: std::sync::OnceLock<Option<ureq::Proxy>> = std::sync::OnceLock::new();
     FOUND
-        .get_or_init(|| ureq::Proxy::try_from_env().or_else(system_proxy))
+        .get_or_init(|| ureq::Proxy::try_from_env())
         .clone()
 }
 
@@ -1260,24 +1205,6 @@ Connection: close
         // Nothing listens here.
         let silent = hub("http://127.0.0.1:9".into()).list().unwrap_err();
         assert!(silent.is::<Unreachable>());
-    }
-
-    #[test]
-    fn the_windows_proxy_setting_is_read_in_both_its_forms() {
-        assert_eq!(
-            proxy_server("127.0.0.1:7890").as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
-        assert_eq!(
-            proxy_server("http=10.0.0.1:80;https=10.0.0.2:443;ftp=10.0.0.3:21").as_deref(),
-            Some("http://10.0.0.2:443")
-        );
-        assert_eq!(
-            proxy_server("http=10.0.0.1:80").as_deref(),
-            Some("http://10.0.0.1:80")
-        );
-        assert_eq!(proxy_server("socks=10.0.0.1:1080"), None);
-        assert_eq!(proxy_server(""), None);
     }
 
     #[test]

@@ -137,9 +137,9 @@ pub(crate) fn tree(snapshot: &Value, elapsed: f64, width: usize) -> Vec<String> 
     backends.sort_unstable();
     backends.dedup();
     let mut lines = vec![if backends.is_empty() {
-        "ACE Music".into()
+        "M1-Music".into()
     } else {
-        format!("ACE Music · {}", backends.join(" / ").to_uppercase())
+        format!("M1-Music · {}", backends.join(" / ").to_uppercase())
     }];
     let hardware = &snapshot["hardware"];
     if hardware.is_object() {

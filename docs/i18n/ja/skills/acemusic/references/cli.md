@@ -18,7 +18,7 @@ Usage: acemusic [COMMAND]
 Commands:
   setup       Prepare the shared Python environment with uv; does not start models
   hardware    Show this computer's GPU and the launch configuration chosen for it
-  update      Check whether a newer release of ACE Music is published
+  update      Check whether a newer release of M1-Music is published
   download    Download the model files this computer's configuration loads
   serve       Run the resident service in the foreground
   service     Start or stop the resident model service
@@ -91,7 +91,7 @@ Options:
 ## update
 
 ```text
-Check whether a newer release of ACE Music is published
+Check whether a newer release of M1-Music is published
 
 Usage: acemusic update [OPTIONS]
 

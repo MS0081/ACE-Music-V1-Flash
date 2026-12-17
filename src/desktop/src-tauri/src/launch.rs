@@ -60,11 +60,7 @@ impl Launcher {
         let cli = exe
             .parent()
             .context("Missing executable directory")?
-            .join(if cfg!(windows) {
-                "acemusic.exe"
-            } else {
-                "acemusic"
-            });
+            .join("acemusic");
         Ok(Self {
             progress: Mutex::new(Progress::default()),
             url,
@@ -303,23 +299,8 @@ impl Launcher {
         Ok(())
     }
 
-    /// Only the updater needs to replace the running Windows executable.
+    /// The product update must stop the service before replacing the bundle.
     pub fn stop_for_update(&self) -> Result<()> {
-        #[cfg(windows)]
-        {
-            let pid = (*self.started.lock().unwrap()).context("Missing service process")?;
-            acemusic::address::stop_and_wait(pid, Duration::from_secs(10), || {
-                if acemusic::address::announced_pid() != Some(pid) {
-                    bail!("The running service changed before the update");
-                }
-                self.stop()
-            })?;
-            if acemusic::address::announced_pid().is_some() {
-                bail!("Another M1-Music service started during the update");
-            }
-            Ok(())
-        }
-        #[cfg(not(windows))]
         self.stop()
     }
 
@@ -385,7 +366,7 @@ pub fn onboarding(running: bool) -> Value {
     let recommended = acemusic::plan::recommend(&hardware);
     let settings = acemusic::settings::read();
     let models = settings["models"].as_str().map(|folder| {
-        // MLX uses the saved page width independently of the manual CUDA precision.
+        // MLX uses the saved page width; other backends use their own model selection.
         let mlx = recommended
             .as_ref()
             .is_some_and(|plan| plan.runtime == acemusic::plan::Runtime::Mlx);

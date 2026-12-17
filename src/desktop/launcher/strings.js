@@ -160,7 +160,7 @@ const STRINGS = {
     "status.starting_service": "Starting the background service…",
     "status.restarting": "Stopping the running service to apply the new setup…",
     "status.uv_found": "Using uv: {path}",
-    "status.uv_install": "Installing uv for ACE Music (shell configuration stays unchanged)…",
+    "status.uv_install": "Installing uv for M1-Music (shell configuration stays unchanged)…",
     "status.setup_wait": "Waiting for the other environment setup to finish…",
     "status.env_reused": "Python environment is ready; reusing installed dependencies.",
     "status.env_restored": "Existing Python environment verified; restored its ready marker without reinstalling.",

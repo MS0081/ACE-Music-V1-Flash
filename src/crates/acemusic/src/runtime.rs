@@ -31,14 +31,9 @@ pub fn root() -> PathBuf {
         return std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(path));
     }
     let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let data = if cfg!(windows) {
-        env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Local"))
-    } else if cfg!(target_os = "macos") {
+    let data = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
     } else {
         env::var_os("XDG_DATA_HOME")
@@ -52,30 +47,15 @@ fn environment(root: &Path) -> PathBuf {
     root.join(REVISION).join("venv")
 }
 
-/// The interpreter of a virtual environment or a conda environment.
-///
-/// A venv keeps its interpreter in `bin/` or `Scripts/`. Conda puts the base interpreter at
-/// the root of the environment on Windows and in `bin/` elsewhere; it does not use
-/// `Scripts/python.exe` for the one it activates, so the layout has to be probed rather
-/// than assumed.
+/// Locate the existing POSIX environment interpreter.
 pub fn environment_python(environment: &Path) -> Option<PathBuf> {
-    let candidates = if cfg!(windows) {
-        ["Scripts/python.exe", "python.exe"]
-    } else {
-        ["bin/python", "python"]
-    };
-    candidates
-        .iter()
+    ["bin/python", "python"].iter()
         .map(|relative| environment.join(relative))
         .find(|python| python.is_file())
 }
 
 pub(crate) fn interpreter(environment: &Path) -> PathBuf {
-    environment.join(if cfg!(windows) {
-        "Scripts/python.exe"
-    } else {
-        "bin/python"
-    })
+    environment.join("bin/python")
 }
 
 fn ready_at(root: &Path) -> Option<PathBuf> {
@@ -165,7 +145,7 @@ pub fn preferred_python() -> Option<PathBuf> {
 }
 
 /// A profile selects packages, never weights. XL, Turbo and SFT use the
-/// same environment. Only the optional vLLM backend changes the package set.
+/// same Apple Silicon environment; each profile checks the modules it needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// Same installation as Flash on Apple silicon, with explicit package checks.
@@ -347,7 +327,7 @@ impl Profile {
         let interpreter = self
             .python()
             .or_else(crate::m1_paths::bundled_python)
-            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+            .unwrap_or_else(|| PathBuf::from("python3"));
         let mut command = Command::new(&interpreter);
         quiet_console(&mut command);
         if crate::m1_paths::installed() || self.managed().as_ref() == Some(&interpreter) {
@@ -432,7 +412,6 @@ impl Launch {
 
 /// Do not inherit Python import overrides from a caller's shell or notebook.
 pub fn isolate(command: &mut Command) {
-    host_environment(command);
     crate::m1_paths::configure_command(command);
     for key in ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"] {
         command.env_remove(key);
@@ -448,78 +427,9 @@ fn managed_python(command: &mut Command) {
     command.env_remove("UV_PYTHON_PREFERENCE");
 }
 
-/// Child console windows are not useful inside a desktop setup screen on Windows.
-/// Children also get the system's environment rather than the AppImage's.
+/// Apply the M1 product's isolated runtime paths to a child.
 pub fn quiet_console(command: &mut Command) {
-    host_environment(command);
     crate::m1_paths::configure_command(command);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-}
-
-/// Variables the AppImage runtime sets to describe itself.
-const APPIMAGE_VARIABLES: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
-
-/// Start a system program with the system's environment when this program runs from an
-/// AppImage.
-///
-/// The AppImage's start script points `LD_LIBRARY_PATH`, `PATH`, `XDG_DATA_DIRS`, the GTK,
-/// GIO and GStreamer module paths and similar variables into its mounted folder, so the
-/// bundled libraries are found first. Programs started from here (uv, its installer's curl,
-/// Python, the service and its workers) would load those libraries instead of their own and
-/// fail, for example curl with an older bundled libnghttp2. Every entry inside the mount is
-/// dropped; what the variables held before stays.
-pub fn host_environment(command: &mut Command) {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let Some(appdir) = env::var("APPDIR").ok().filter(|dir| !dir.is_empty()) else {
-        return;
-    };
-    let variables = env::vars_os()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)));
-    for (key, value) in outside_appimage(&appdir, variables) {
-        match value {
-            Some(value) => command.env(key, value),
-            None => command.env_remove(key),
-        };
-    }
-}
-
-/// The changes `host_environment` makes: a new value, or `None` to remove the variable.
-fn outside_appimage(
-    appdir: &str,
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Vec<(String, Option<String>)> {
-    let appdir = appdir.trim_end_matches('/');
-    if appdir.is_empty() {
-        return Vec::new();
-    }
-    let inside = |entry: &str| {
-        entry
-            .strip_prefix(appdir)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    let mut changes = Vec::new();
-    for (key, value) in variables {
-        if APPIMAGE_VARIABLES.contains(&key.as_str()) {
-            changes.push((key, None));
-            continue;
-        }
-        if !value.split(':').any(inside) {
-            continue;
-        }
-        // An empty entry is one the start script made when the variable was unset before.
-        let kept: Vec<&str> = value
-            .split(':')
-            .filter(|entry| !entry.is_empty() && !inside(entry))
-            .collect();
-        changes.push((key, Some(kept.join(":")).filter(|value| !value.is_empty())));
-    }
-    changes
 }
 
 /// Stream both pipes while the child runs, so dependency downloads cannot deadlock
@@ -595,7 +505,7 @@ fn at_least(version: &str, minimum: &str) -> bool {
 }
 
 pub(crate) fn find_uv(root: &Path, progress: &mut impl FnMut(&str)) -> Result<PathBuf> {
-    let name = if cfg!(windows) { "uv.exe" } else { "uv" };
+    let name = "uv";
     if let Some(path) = env::var_os("ACEMUSIC_UV") {
         let path = PathBuf::from(path);
         if !uv_compatible(&path) {
@@ -607,7 +517,7 @@ pub(crate) fn find_uv(root: &Path, progress: &mut impl FnMut(&str)) -> Result<Pa
         .map(|paths| env::split_paths(&paths).map(|p| p.join(name)).collect())
         .unwrap_or_default();
     // A GUI launched by Finder does not normally inherit the user's terminal PATH.
-    if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
+    if let Some(home) = env::var_os("HOME") {
         candidates.push(PathBuf::from(home).join(".local/bin").join(name));
     }
     let private = root.join("tools").join(name);
@@ -618,8 +528,8 @@ pub(crate) fn find_uv(root: &Path, progress: &mut impl FnMut(&str)) -> Result<Pa
             return Ok(candidate);
         }
     }
-    progress("Installing uv for ACE Music (shell configuration stays unchanged)…");
-    let extension = if cfg!(windows) { "ps1" } else { "sh" };
+    progress("Installing uv for M1-Music (shell configuration stays unchanged)…");
+    let extension = "sh";
     let url = format!("https://astral.sh/uv/{UV_VERSION}/install.{extension}");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(crate::fetch::proxy())
@@ -633,19 +543,7 @@ pub(crate) fn find_uv(root: &Path, progress: &mut impl FnMut(&str)) -> Result<Pa
         .read_to_string()?;
     let installer = root.join(format!("install-uv.{extension}"));
     fs::write(&installer, script)?;
-    let mut command = if cfg!(windows) {
-        let mut command = Command::new("powershell.exe");
-        command.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ]);
-        command
-    } else {
-        Command::new("sh")
-    };
+    let mut command = Command::new("sh");
     command
         .arg(&installer)
         .env("UV_UNMANAGED_INSTALL", root.join("tools"));
@@ -873,81 +771,6 @@ fn validate_python(python: &Path, directory: &Path, extras: &[&str]) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn changes(appdir: &str, variables: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-        outside_appimage(
-            appdir,
-            variables
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string())),
-        )
-    }
-
-    #[test]
-    fn children_of_an_appimage_get_the_system_environment() {
-        let appdir = "/tmp/.mount_ACE_Mu1x2y3/";
-        let found = changes(
-            appdir,
-            &[
-                ("LD_LIBRARY_PATH", "/tmp/.mount_ACE_Mu1x2y3/usr/lib:"),
-                (
-                    "PATH",
-                    "/tmp/.mount_ACE_Mu1x2y3/usr/bin:/usr/local/bin:/usr/bin",
-                ),
-                (
-                    "XDG_DATA_DIRS",
-                    "/tmp/.mount_ACE_Mu1x2y3/usr/share:/usr/share::/usr/local/share",
-                ),
-                (
-                    "GDK_PIXBUF_MODULE_FILE",
-                    "/tmp/.mount_ACE_Mu1x2y3/usr/lib/gdk-pixbuf/loaders.cache",
-                ),
-                ("GST_PLUGIN_SYSTEM_PATH", "/tmp/.mount_ACE_Mu1x2y3"),
-                ("APPDIR", "/tmp/.mount_ACE_Mu1x2y3"),
-                ("APPIMAGE", "/home/user/ACE Music.AppImage"),
-                ("ARGV0", "./ACE Music.AppImage"),
-                ("OWD", "/home/user"),
-                // Untouched: nothing inside the mount, or only a name that starts alike.
-                ("HOME", "/home/user"),
-                ("OTHER", "/tmp/.mount_ACE_Mu1x2y3-other/lib"),
-                ("GDK_BACKEND", "x11"),
-            ],
-        );
-        let expected = [
-            ("LD_LIBRARY_PATH", None),
-            ("PATH", Some("/usr/local/bin:/usr/bin")),
-            ("XDG_DATA_DIRS", Some("/usr/share:/usr/local/share")),
-            ("GDK_PIXBUF_MODULE_FILE", None),
-            ("GST_PLUGIN_SYSTEM_PATH", None),
-            ("APPDIR", None),
-            ("APPIMAGE", None),
-            ("ARGV0", None),
-            ("OWD", None),
-        ]
-        .map(|(key, value)| (key.to_string(), value.map(str::to_string)));
-        assert_eq!(found, expected);
-    }
-
-    #[test]
-    fn the_original_library_path_stays_for_children() {
-        let found = changes(
-            "/tmp/.mount_x",
-            &[("LD_LIBRARY_PATH", "/tmp/.mount_x/usr/lib:/opt/cuda/lib64")],
-        );
-        assert_eq!(
-            found,
-            [(
-                "LD_LIBRARY_PATH".to_string(),
-                Some("/opt/cuda/lib64".to_string())
-            )]
-        );
-    }
-
-    #[test]
-    fn nothing_changes_without_a_mount_folder() {
-        assert!(changes("", &[("PATH", "/usr/bin")]).is_empty());
-        assert!(changes("/", &[("PATH", "/usr/bin")]).is_empty());
-    }
 
     #[test]
     fn a_uv_older_than_the_lock_file_needs_is_not_used() {

@@ -307,6 +307,9 @@ impl Profiles {
 impl App {
     pub fn start_profile(self: &Arc<Self>, full: bool, selection: Option<&Value>) -> Result<Value> {
         let _admission = self.admission.lock().unwrap();
+        if self.transcription_active() {
+            bail!("A song is being transcribed; wait until it finishes");
+        }
         let mut profiles = self.profiles.lock().unwrap();
         if profiles.active() {
             return Ok(json!({"id":profiles.current["id"], "created":false}));

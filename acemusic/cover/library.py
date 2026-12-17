@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from time import monotonic
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -115,6 +116,34 @@ def environment_python(folder: Path) -> Path:
     return Path(sys.executable)
 
 
+def _run_cancellable(command, options, timeout, cancel):
+    """Drain both pipes while checking service shutdown; always reap the child."""
+    if cancel.is_set():
+        raise RuntimeError("SheetSage2 cancelled because the service is shutting down")
+    deadline = monotonic() + timeout
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as child:
+        try:
+            while True:
+                if cancel.is_set():
+                    raise RuntimeError("SheetSage2 cancelled because the service is shutting down")
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    stdout, stderr = child.communicate(timeout=min(0.5, remaining))
+                    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate()
+
+
 class SheetSage2:
     """The user's SheetSage2 installation: where it is, whether it works, and transcription."""
 
@@ -126,23 +155,24 @@ class SheetSage2:
         value = settings.saved().get("sheetsage2")
         return Path(value) if value else None
 
-    def run(self, folder: Path, *arguments):
+    def run(self, folder: Path, *arguments, cancel=None):
         """Run the runner in the same Python environment as M1-Music."""
         python = environment_python(folder)
         if not python.is_file():
             raise ValueError("M1-Music requires its existing Python 3.13 runtime")
         with TemporaryDirectory() as temp:
             result = Path(temp) / "result.json"
+            command = [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments]
+            options = dict(
+                text=True, encoding="utf-8", errors="replace",
+                env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+            )
+            timeout = 90 if "--check" in arguments else 1800
             try:
-                done = subprocess.run(
-                    [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=90 if "--check" in arguments else 1800,
-                    env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
-                )
+                if cancel is None:
+                    done = subprocess.run(command, capture_output=True, timeout=timeout, **options)
+                else:
+                    done = _run_cancellable(command, options, timeout, cancel)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError("SheetSage2 transcription timed out") from error
             if done.returncode != 0 or not result.is_file():

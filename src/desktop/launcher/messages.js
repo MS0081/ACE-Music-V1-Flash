@@ -6,7 +6,7 @@ const NATIVE_MESSAGES = [
   ['Starting the resident service…', 'status.starting_service'],
   ['Stopping the running service to apply the new setup…', 'status.restarting'],
   ['Using uv: {path}', 'status.uv_found'],
-  ['Installing uv for ACE Music (shell configuration stays unchanged)…', 'status.uv_install'],
+  ['Installing uv for M1-Music (shell configuration stays unchanged)…', 'status.uv_install'],
   ['Waiting for the other environment setup to finish…', 'status.setup_wait'],
   ['Python environment is ready; reusing installed dependencies.', 'status.env_reused'],
   ['Existing Python environment verified; restored its ready marker without reinstalling.', 'status.env_restored'],

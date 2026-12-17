@@ -9,6 +9,7 @@ import argparse
 from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import gc
 import json
 import os
 import signal
@@ -406,10 +407,11 @@ class Executor:
             return
         lm = self.pipeline.workers.get("lm")
         audio = self.pipeline.workers.get("dit")
-        ready = (lm.ready if lm else None) or {}
-        ar = (audio.ready if audio else None) or {}
+        previous = getattr(self.pipeline, "last_ready", {}) if self.pipeline.staged else {}
+        ready = (lm.ready if lm else None) or previous.get("lm", {})
+        ar = (audio.ready if audio else None) or previous.get("dit", {})
         precision = ready.get("weight_precision")
-        if lm is None and self.pipeline.staged and self.pipeline.can_initialize:
+        if precision is None and lm is None and self.pipeline.staged and self.pipeline.can_initialize:
             # The LM exits during the audio stage. Its selected precision still applies.
             bits = self.args.bits or 4
             precision = "BF16" if bits == 16 else f"{bits}-bit"
@@ -420,6 +422,8 @@ class Executor:
             lm_backend=ready.get("backend"),
             audio_backend=ar.get("backend"),
             audio_device=ar.get("device"),
+            lm_resident=lm is not None,
+            audio_resident=audio is not None,
             max_batch=self.pipeline.max_batch,
             can_initialize=self.pipeline.can_initialize,
         )
@@ -798,7 +802,7 @@ class Executor:
             folder = Path(data["folder"]).expanduser().resolve()
             result = {"folder": str(folder), "python": str(environment_python(folder))}
             try:
-                report = SheetSage2().run(folder, "--check")
+                report = SheetSage2().run(folder, "--check", cancel=self.shutting_down)
                 result.update(report, ready=bool(report.get("ok")))
                 if not result["ready"]:
                     result["error"] = "Missing " + ", ".join(report.get("missing", []))
@@ -854,17 +858,53 @@ class Executor:
                         "source": "song",
                         "seconds": len(audio) / 48000,
                     }
-            folder = self.root.parent / "cover-sources" / data["id"]
-            folder.mkdir(parents=True, exist_ok=True)
-            source = folder / "song.flac"
-            write_audio(audio, source, "flac")
-            result = SheetSage2().run(
-                Path(data["folder"]),
-                "--audio",
-                str(source),
-                "--out",
-                str(folder / "sheetsage2"),
-            )
+            return self.transcribe_score(audio, data["folder"])
+        raise ValueError(f"Unknown engine operation: {op}")
+
+    def transcribe_score(self, audio, model_folder):
+        """Temporarily lend Apple unified memory to a single transcription process.
+
+        Rust owns the exclusive admission lease. Release resident models first
+        (including C++ workers); the score process shares our Python, not our model
+        heap. Restore a previously ready service asynchronously, never on shutdown.
+        """
+        from .audio_output import write_audio
+        from .cover.library import SheetSage2
+
+        if self.shutting_down.is_set():
+            raise RuntimeError("Service is shutting down")
+        if self.thread:
+            self.thread.join()
+        if self.executions or self.info["readiness"] not in ("ready", "cold"):
+            raise RuntimeError("The model device is not idle for transcription")
+        restore = self.info["readiness"] == "ready"
+        if restore:
+            if self.pipeline is None:
+                raise RuntimeError("Resident models are unavailable")
+            pipeline, self.pipeline = self.pipeline, None
+            self.info.update(readiness="cold", lm_resident=False, audio_resident=False)
+            try:
+                pipeline.close()
+            except Exception:
+                self.info["readiness"] = "failed"
+                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
+                raise
+            finally:
+                del pipeline
+                gc.collect()
+        try:
+            if self.shutting_down.is_set():
+                raise RuntimeError("Service is shutting down")
+            # Only the ABC becomes durable library state; do not keep duplicate
+            # audio or transient MIDI/notation files after success or failure.
+            with TemporaryDirectory(prefix="m1-score-", dir=self.root.parent) as temp:
+                folder = Path(temp)
+                source = folder / "song.flac"
+                write_audio(audio, source, "flac")
+                result = SheetSage2().run(
+                    Path(model_folder), "--audio", str(source),
+                    "--out", str(folder / "sheetsage2"), cancel=self.shutting_down,
+                )
             if result.get("abc_error") or not result.get("abc"):
                 raise ValueError(f"SheetSage2 wrote no score: {result.get('abc_error') or 'no ABC'}")
             return {
@@ -873,7 +913,18 @@ class Executor:
                 "seconds": len(audio) / 48000,
                 "transcribe_seconds": result["transcribe_seconds"],
             }
-        raise ValueError(f"Unknown engine operation: {op}")
+        finally:
+            if restore and not self.shutting_down.is_set():
+                # initialize() can change precision after launch. args.bits now
+                # records that applied width, so bootstrap preserves it.
+                self.info["readiness"] = "warming"
+                self.warmup_started = perf_counter()
+                self.warmup_finished = None
+                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
+                self.thread = Thread(target=self.bootstrap)
+                self.thread.start()
+            elif restore:
+                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
 
     def close(self):
         with self.lock:

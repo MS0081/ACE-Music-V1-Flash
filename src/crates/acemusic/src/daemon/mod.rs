@@ -53,12 +53,57 @@ pub struct App {
     admission: Mutex<()>,
     /// An assigned group owns the workers until idle, even if one member has already paused.
     assigned: AtomicBool,
+    /// One transcription reserves the Apple unified-memory device and its source song.
+    transcribing: Mutex<Option<String>>,
     assigned_jobs: Mutex<Vec<String>>,
     closing: AtomicBool,
     restart: AtomicBool,
 }
 
+/// Drop on success, error or disconnect. Never hold admission during inference.
+struct TranscriptionLease<'a>(&'a Mutex<Option<String>>);
+
+impl Drop for TranscriptionLease<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
 impl App {
+    fn transcription_active(&self) -> bool {
+        self.transcribing.lock().unwrap().is_some()
+    }
+
+    fn begin_transcription(&self, id: &str) -> Result<(TranscriptionLease<'_>, Job)> {
+        let _admission = self.admission.lock().unwrap();
+        if self.closing.load(Ordering::Acquire) || self.restart.load(Ordering::Acquire) {
+            bail!("Service is shutting down");
+        }
+        if self.transcription_active() {
+            bail!("A song is being transcribed; wait until it finishes");
+        }
+        if self.profiles.lock().unwrap().active() {
+            bail!("A performance profile is running");
+        }
+        match self.info.lock().unwrap()["readiness"].as_str() {
+            Some("cold" | "ready") => {}
+            _ => bail!("The models are not ready for transcription"),
+        }
+        if self.assigned.load(Ordering::Acquire)
+            || !self.current_group()?.is_empty()
+            || self.store.lock().unwrap().jobs()?.iter().any(|job| job.enqueued)
+        {
+            bail!("Wait for queued songs to finish before transcription");
+        }
+        // Re-read under admission, in case the source was deleted by another client.
+        let job = self.store.lock().unwrap().get(id)?;
+        if !matches!(job.status.as_str(), "complete" | "stopped") || job.samples == 0 {
+            bail!("Wait until the song has finished");
+        }
+        *self.transcribing.lock().unwrap() = Some(id.into());
+        Ok((TranscriptionLease(&self.transcribing), job))
+    }
+
     fn engine(&self) -> &Engine {
         self.engine
             .get()
@@ -186,6 +231,10 @@ impl App {
         if self.profiles.lock().unwrap().active() {
             info["readiness"] = json!("profiling");
         }
+        if self.transcription_active() {
+            info["readiness"] = json!("transcribing");
+            info["busy"] = json!(true);
+        }
         // The listener can still answer while the old executor shuts down.
         // Its intentional disconnect says nothing about the incoming model.
         if self.restart.load(Ordering::Acquire) {
@@ -202,6 +251,9 @@ impl App {
     fn require_ready(&self) -> Result<()> {
         if self.closing.load(Ordering::Acquire) {
             bail!("Service is shutting down");
+        }
+        if self.transcription_active() {
+            bail!("A song is being transcribed; wait until it finishes");
         }
         if self.profiles.lock().unwrap().active() {
             bail!("A performance profile is running");
@@ -711,7 +763,7 @@ fn serve_once(
         .or_else(|| url::Url::parse(&address::from_environment()?).ok()?.port());
     let listener = match named {
         Some(port) => std::net::TcpListener::bind(("127.0.0.1", port)).with_context(|| {
-            format!("Port {port} is in use by another program or another ACE Music service")
+            format!("Port {port} is in use by another program or another M1-Music service")
         })?,
         None => {
             let mut bound = None;
@@ -722,7 +774,7 @@ fn serve_once(
                         break;
                     }
                     Err(_) if address::is_acemusic(&address::url(port)) => bail!(
-                        "An ACE Music service is already running at {}",
+                        "An M1-Music service is already running at {}",
                         address::url(port)
                     ),
                     Err(_) => {
@@ -1104,6 +1156,7 @@ fn serve_once(
         settings: Mutex::new(json!({"models":models,"audio":out})),
         admission: Mutex::new(()),
         assigned: AtomicBool::new(false),
+        transcribing: Mutex::new(None),
         assigned_jobs: Mutex::new(Vec::new()),
         closing: AtomicBool::new(false),
         restart: AtomicBool::new(false),

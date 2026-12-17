@@ -407,7 +407,6 @@ fn stdin_ready() -> bool {
     if io::stdin().is_terminal() {
         return false;
     }
-    #[cfg(unix)]
     {
         // poll checks readiness without consuming input or hanging on an idle agent pipe.
         let mut descriptor = libc::pollfd {
@@ -417,51 +416,5 @@ fn stdin_ready() -> bool {
         };
         unsafe { libc::poll(&mut descriptor, 1, 200) > 0 }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType,
-        };
-        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-        let handle = io::stdin().as_raw_handle();
-        if handle.is_null() {
-            return false;
-        }
-        match unsafe { GetFileType(handle) } {
-            // A redirected file is read to its end without waiting.
-            FILE_TYPE_DISK => true,
-            FILE_TYPE_PIPE => {
-                // The same question poll answers on Unix: is there something to read
-                // within 200 ms, without consuming it or waiting on an idle agent pipe?
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-                loop {
-                    let mut available = 0u32;
-                    let peeked = unsafe {
-                        PeekNamedPipe(
-                            handle,
-                            std::ptr::null_mut(),
-                            0,
-                            std::ptr::null_mut(),
-                            &mut available,
-                            std::ptr::null_mut(),
-                        )
-                    };
-                    // A failed peek is a writer that has closed: reading ends at once.
-                    if peeked == 0 || available > 0 {
-                        return true;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return false;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-            _ => false,
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
+
 }

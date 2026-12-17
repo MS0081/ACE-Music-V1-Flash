@@ -25,7 +25,7 @@ acemusic setup --sheetsage2
 acemusic sheetsage2 /path/to/models/sheetsage2
 ```
 
-The folder must contain the exact inventory-pinned model files. No other Python, virtual environment, manual pip installation or FFmpeg is needed for the supported waveform input. The dependency and CPU/Metal frontend checks do not constitute full transcription acceptance; real model verification remains required before release. Native Flash and YuE2 follow an editable ABC score; ACE-Step 1.5 supports audio covers without SheetSage2. Review any transcribed score before generating a cover.
+The folder must contain the exact inventory-pinned model files. No other Python, virtual environment, manual pip installation or FFmpeg is needed for the supported waveform input. Full pinned model weights passed a real eight-second synthetic audio transcription on an M1 Mac mini (MPS); this is not a guarantee of longer-song accuracy. Transcription temporarily releases the generation models and restores them after completion, so wait for readiness before generating. Native Flash and YuE2 follow an editable ABC score; ACE-Step 1.5 supports audio covers without SheetSage2. Review any transcribed score before generating a cover.
 
 **2. Generate the cover** from `cover-score/score.abc`:
 

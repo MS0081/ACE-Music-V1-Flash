@@ -6,7 +6,7 @@ impl Client<'_> {
         let Some(info) = self.service.reachable()? else {
             return self.emit(
                 &json!({"running":false,"host":self.service.host}),
-                format!("No ACE Music service answers at {}.", self.service.host),
+                format!("No M1-Music service answers at {}.", self.service.host),
             );
         };
         let cover = self.get("/api/cover")?;
@@ -116,7 +116,7 @@ impl Client<'_> {
         {
             return self.emit(
                 &result,
-                format!("No ACE Music service answers at {}.", self.service.host),
+                format!("No M1-Music service answers at {}.", self.service.host),
             );
         }
         self.say("Shutting down the service; waiting for model processes to exit…");

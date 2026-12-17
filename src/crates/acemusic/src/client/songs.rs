@@ -136,6 +136,27 @@ impl Client<'_> {
                 request["reference_id"] = json!(source);
             } else {
                 let score = self.song_score(&source)?;
+                if score["source"] == "sheetsage2" {
+                    // The exclusive transcription parks the generation models,
+                    // then restores them asynchronously. Do not submit a cover
+                    // until the same service is ready, or restart it implicitly.
+                    let started = Instant::now();
+                    self.say("Waiting for the resident generation models to restore…");
+                    loop {
+                        if interrupted() {
+                            bail!(Interrupted);
+                        }
+                        match self.get("/api/info")?["readiness"].as_str() {
+                            Some("ready") => break,
+                            Some("warming" | "transcribing")
+                                if started.elapsed() < Duration::from_secs(900) =>
+                            {
+                                thread::sleep(Duration::from_millis(500));
+                            }
+                            _ => bail!("Generation models did not restore after transcription; check the service log"),
+                        }
+                    }
+                }
                 request["score"] = score["abc"].clone();
                 if request.get("duration").is_none() {
                     let seconds = score["seconds"].as_f64().unwrap_or(0.0);
@@ -359,7 +380,7 @@ impl Client<'_> {
             // Pausing or stopping cannot create work or load models. Only a
             // resume needs the startup/readiness path used by generation.
             bail!(
-                "No ACE Music service answers at {}; no song was changed.",
+                "No M1-Music service answers at {}; no song was changed.",
                 self.service.host
             );
         }

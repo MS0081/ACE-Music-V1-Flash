@@ -79,7 +79,7 @@ impl Settings {
 }
 
 fn current(scheme: &str) -> Option<Settings> {
-    let store = SCDynamicStoreBuilder::new("ACE Music downloads").build()?;
+    let store = SCDynamicStoreBuilder::new("M1-Music downloads").build()?;
     Settings::read(&store.get_proxies()?, scheme)
 }
 

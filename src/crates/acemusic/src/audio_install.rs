@@ -8,18 +8,13 @@ use std::{
 };
 
 pub const PIN: &str = "97ec89001d49";
-pub const SERVER: &str = if cfg!(windows) {
-    "audiocpp_server.exe"
-} else {
-    "audiocpp_server"
-};
+pub const SERVER: &str = "audiocpp_server";
 
 pub fn directory() -> PathBuf {
     if let Some(root) = crate::m1_paths::data_root() {
         return root.join("audiocpp");
     }
     env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
         .join(".local/share/acemusic/audiocpp")
@@ -30,13 +25,6 @@ fn resources() -> Option<PathBuf> {
     let parent = exe.parent()?;
     if cfg!(target_os = "macos") && parent.ends_with("Contents/MacOS") {
         return Some(parent.join("../Resources/audiocpp"));
-    }
-    if cfg!(windows) {
-        return Some(parent.join("audiocpp"));
-    }
-    // Tauri stages resources by product name under usr/lib, also inside AppImages.
-    if cfg!(target_os = "linux") && parent.ends_with("usr/bin") {
-        return Some(parent.join("../lib/ACE Music/audiocpp"));
     }
     None
 }

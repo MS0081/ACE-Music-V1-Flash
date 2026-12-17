@@ -150,9 +150,9 @@ pub fn name(row: &Value) -> String {
     format!(
         "{} · {} {} · {} ×{}",
         row["model"].as_str().unwrap_or("Flash"),
-        // "pytorch" is the vLLM language model with the PyTorch audio models.
+        // The backend describes the audio runtime; language-model selection is independent.
         match row["backend"].as_str() {
-            Some("pytorch") => "vLLM + PyTorch",
+            Some("pytorch") => "PyTorch (MPS/CPU)",
             Some(backend) => backend,
             None => "—",
         },
@@ -178,7 +178,7 @@ pub fn markdown(report: &Value) -> String {
     let count = report["suite"]["samples"].as_array().map_or(0, Vec::len);
     let reference = report["id"] == "reference";
     let device = &report["device"];
-    let mut out = String::from("# ACE Music 性能评测\n\n");
+    let mut out = String::from("# M1-Music 性能评测\n\n");
     let suite = report["suite"]["name"]
         .as_str()
         .unwrap_or("v1 固定时长样本");

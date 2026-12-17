@@ -27,7 +27,7 @@ acemusic setup --sheetsage2
 acemusic sheetsage2 /path/to/models/sheetsage2
 ```
 
-模型文件必须与固定清单一致；无需额外 Python、虚拟环境、手动 pip 安装或 FFmpeg。依赖和 CPU/Metal 前端验证不等于完整真实转谱验收，发行前仍需实际模型测试。Flash、YuE2 使用可编辑 ABC 乐谱；ACE-Step 1.5 无需 SheetSage2 即可使用音频翻唱。生成之前请检查乐谱。
+模型文件必须与固定清单一致；无需额外 Python、虚拟环境、手动 pip 安装或 FFmpeg。完整锁定权重已在 M1 Mac mini（MPS）成功转谱 8 秒合成音频，并不保证长歌曲的转谱准确性。转谱期间先释放音乐生成模型，结束后自动恢复，待模型就绪再生成。Flash、YuE2 使用可编辑 ABC 乐谱；ACE-Step 1.5 无需 SheetSage2 即可使用音频翻唱。生成之前请检查乐谱。
 
 **2. 生成翻唱**，使用 `cover-score/score.abc`：
 

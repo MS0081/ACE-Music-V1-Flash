@@ -23,7 +23,7 @@ import urllib.request
 import venv
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = ROOT / "target/debug/acemusic"
+BINARY = Path(os.environ.get("ACEMUSIC_TEST_BINARY", ROOT / "target/debug/acemusic"))
 FAKE = Path(__file__).with_name("fake_engine.py")
 
 
@@ -884,6 +884,111 @@ class NativeService(unittest.TestCase):
             return True
 
         self.wait(gone)
+
+    def fixture_cover_upload(self):
+        (self.root / "audio/fixture-cover").touch()
+        self.assertTrue(self.call("/api/cover/setup", {"folder":str(self.root / "fake-models")})["ready"])
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/library/upload", data=b"fixture audio",
+            headers={"X-Filename":"fixture.wav", "Content-Type":"application/octet-stream"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)["id"]
+
+    def fixture_score(self, key):
+        outcome = {}
+        def score():
+            try:
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/api/sessions/{key}/score", data=b"{}",
+                    headers={"Content-Type":"application/json"})
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    outcome["result"] = json.load(response)
+            except Exception as error:
+                outcome["error"] = error
+        thread = threading.Thread(target=score)
+        thread.start()
+        self.addCleanup(thread.join, 16)
+        self.wait(lambda: (self.root / "audio" / ("score-started-" + key)).exists())
+        return thread, outcome
+
+    def test_transcription_excludes_generation_profile_switch_and_source_deletion(self):
+        source = self.fixture_cover_upload()
+        other = self.fixture_cover_upload()
+        running = self.call("/api/sessions", {"caption":"Busy","duration":5})["id"]
+        self.wait(lambda: self.call("/api/info")["running"] == [running])
+        with self.assertRaises(urllib.error.HTTPError) as busy:
+            self.call(f"/api/sessions/{source}/score", {})
+        self.assertIn(b"queued songs", busy.exception.read())
+        self.call(f"/api/sessions/{running}/pause", {})
+        self.wait(lambda: not self.call("/api/info")["busy"])
+        thread, result = self.fixture_score(source)
+        try:
+            info = self.call("/api/info")
+            self.assertEqual(info["readiness"], "transcribing")
+            self.assertTrue(info["busy"])
+            for path, payload in (
+                ("/api/sessions", {"caption":"Blocked generation"}),
+                ("/api/profile", {}),
+                ("/api/model/wake", {}),
+                ("/api/model/initialize", {"weight_bits":8}),
+                ("/api/settings", {}),
+                ("/api/library", {"action":"delete_song","id":source}),
+                (f"/api/sessions/{other}/score", {}),
+                (f"/api/sessions/{source}/score", {}),
+            ):
+                with self.subTest(path=path):
+                    with self.assertRaises(urllib.error.HTTPError) as refused:
+                        self.call(path, payload)
+                    self.assertEqual(refused.exception.code, 400)
+                    self.assertNotIn(b"Install SheetSage2", refused.exception.read())
+            self.assertEqual(self.call(f"/api/sessions/{source}")["status"], "complete")
+        finally:
+            (self.root / "audio" / ("score-release-" + source)).touch()
+            thread.join(8)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", result)
+        self.assertEqual(result["result"]["source"], "sheetsage2")
+        self.assertEqual(self.call("/api/info")["readiness"], "ready")
+        self.assertFalse(self.call("/api/info")["busy"])
+        thread, result = self.fixture_score(other)
+        try:
+            # A cached score remains readable while another song transcribes.
+            self.assertEqual(self.call(f"/api/sessions/{source}/score", {})["source"], "song")
+            (self.root / "audio" / ("score-fail-" + other)).touch()
+        finally:
+            (self.root / "audio" / ("score-release-" + other)).touch()
+            thread.join(8)
+        self.assertFalse(thread.is_alive())
+        self.assertIn("error", result)
+        self.assertEqual(self.call("/api/info")["readiness"], "ready")
+        self.call("/api/library", {"action":"delete_song","id":other})
+        self.assertTrue(self.call("/api/sessions", {"caption":"Works again","duration":0.1})["id"])
+
+    def test_shutdown_releases_transcription_without_waiting_for_score(self):
+        source = self.fixture_cover_upload()
+        thread, outcome = self.fixture_score(source)
+        self.assertEqual(self.call("/api/info")["readiness"], "transcribing")
+        start = time.monotonic()
+        self.call("/api/shutdown", {})
+        self.process.wait(timeout=10)
+        thread.join(8)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.process.returncode, 0)
+        self.assertLess(time.monotonic()-start, 10)
+        self.assertIn("error", outcome)
+
+    def test_failed_audio_import_removes_only_its_own_temporary_files(self):
+        saved = self.fixture_cover_upload()
+        versions = self.root / "audio/versions"
+        before = {p.name for p in versions.iterdir()}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/library/upload", data=b"fixture invalid audio",
+            headers={"X-Filename":"broken.wav", "Content-Type":"application/octet-stream"})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertIn(b"Fixture audio decode failed", error.exception.read())
+        self.assertEqual({p.name for p in versions.iterdir()}, before)
+        self.assertTrue((versions / saved / "audio.f32").is_file())
 
     def test_cover_upload_body_limit(self):
         # The body is rejected before looking up or changing a library session.

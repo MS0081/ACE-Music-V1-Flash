@@ -311,7 +311,7 @@ fn dispatch(
         }
         ("POST", "/api/model/wake") => {
             let _admission = app.admission.lock().unwrap();
-            if app.profiles.lock().unwrap().active() || app.closing.load(Ordering::Acquire) {
+            if app.transcription_active() || app.profiles.lock().unwrap().active() || app.closing.load(Ordering::Acquire) {
                 bail!("Model device is busy");
             }
             if app.info.lock().unwrap()["readiness"] == "cold" {
@@ -461,6 +461,9 @@ fn dispatch(
         }
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
+            if app.transcription_active() {
+                bail!("A song is being transcribed; wait until it finishes");
+            }
             if app.profiles.lock().unwrap().active() {
                 bail!("A performance profile is running");
             }
@@ -658,6 +661,9 @@ fn dispatch(
             )?
         }
         ("GET", "/api/cover") | ("POST", "/api/cover/setup") => {
+            if app.transcription_active() {
+                bail!("A song is being transcribed; wait until it finishes");
+            }
             let saved = saved_settings();
             let folder = if method == "POST" {
                 data["folder"].as_str()
@@ -945,29 +951,21 @@ fn session_route(
             let saved = saved_settings();
             let folder = saved["sheetsage2"].as_str().unwrap_or("");
             // A generated score can be read without installing transcription dependencies.
-            let mut score = None;
-            let mut since = 0;
-            loop {
-                let events = app.store.lock().unwrap().events(id, since)?;
-                if events.is_empty() {
-                    break;
-                }
-                for event in events {
-                    since = event["seq"].as_u64().unwrap_or(since + 1);
-                    if matches!(event["event"].as_str(), Some("abc" | "abc_final")) {
-                        score = event["text"].as_str().map(String::from);
-                    }
-                }
-            }
-            if let Some(abc) = score {
+            if let Some(abc) = saved_score(app, id)? {
                 json!({
                     "abc": abc.trim(),
                     "source": "song",
                     "seconds": job.samples as f64 / 48000.0,
                 })
             } else {
-                if !matches!(job.status.as_str(), "complete" | "stopped") || job.samples == 0 {
-                    bail!("Wait until the song has finished");
+                let (_lease, job) = app.begin_transcription(id)?;
+                // Another client may have finished transcribing between the first read
+                // and acquisition of the exclusive lease.
+                if let Some(abc) = saved_score(app, id)? {
+                    return Reply::json(json!({
+                        "abc": abc.trim(), "source": "song",
+                        "seconds": job.samples as f64 / 48000.0,
+                    }));
                 }
                 if folder.is_empty()
                     || app
@@ -1003,6 +1001,23 @@ fn session_route(
         _ => bail!("Not found"),
     };
     Reply::json(json)
+}
+
+fn saved_score(app: &App, id: &str) -> Result<Option<String>> {
+    let mut score = None;
+    let mut since = 0;
+    loop {
+        let events = app.store.lock().unwrap().events(id, since)?;
+        if events.is_empty() {
+            return Ok(score);
+        }
+        for event in events {
+            since = event["seq"].as_u64().unwrap_or(since + 1);
+            if matches!(event["event"].as_str(), Some("abc" | "abc_final")) {
+                score = event["text"].as_str().map(String::from);
+            }
+        }
+    }
 }
 
 /// The same routes accepted by server.SESSION_PATH, shared with the loopback proxy.

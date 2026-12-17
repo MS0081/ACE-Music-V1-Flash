@@ -420,7 +420,7 @@ setupVolume();
 // was pressed or "don't ask again" was chosen. A song counts as heard after NUDGE_HEARD seconds
 // of playing; the 1st, 5th and 20th song heard ask for a star. Liking a song asks too, and
 // disliking one points to the hosted model. The counts are kept in this browser.
-const NUDGE_LINKS={star:"https://github.com/ACE-Music/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
+const NUDGE_LINKS={star:"https://github.com/MS0081/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
 const NUDGE_LIMIT=3, NUDGE_SONGS=[1,5,20], NUDGE_GAP=24*3600*1000, NUDGE_SECONDS=15, NUDGE_HEARD=30;
 let nudgeTimer=0, nudgeKind="";
 // Playing time of the song on the player, and the songs already counted on this page.
@@ -2161,7 +2161,7 @@ function showModelReadiness(info) {
   guidance.closest("label").hidden=guidance.disabled;
   $("wake-models").hidden=readiness!=="cold";
   $("model-readiness").textContent=modelReady?parts.join(t("list.separator")):
-    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling"})[readiness]||"model.warming.note")+
+    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling",transcribing:"cover.transcribing"})[readiness]||"model.warming.note")+
     (readiness==="failed" && serviceLog ? " "+t("model.failed.log",{path:serviceLog}) : "");
   changeState(active?.status||"idle");
   if(info.busy) $("initialize-model").disabled=$("weight-bits").disabled=true;
@@ -2317,7 +2317,7 @@ try {
     setMetadata({});
     await loadLibrary();
     loadHistory();
-    if(["warming","profiling"].includes(info.readiness)) void waitForModel();
+    if(["warming","profiling","transcribing"].includes(info.readiness)) void waitForModel();
     const session=new URLSearchParams(window.location.search).get("session");
     if(session && /^[0-9a-f]{32}$/.test(session)) {
       const version=await (await api(`/api/sessions/${session}`)).json();
@@ -2412,11 +2412,32 @@ $("cover-check").onclick=async()=>{
 // The score of a library song, transcribed by SheetSage2 if it has none. Resolves to null when
 // SheetSage2 still has to be installed: the action runs again after the install.
 async function songScore(id, retry) {
-  const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-  const body=await response.json().catch(()=>({}));
-  if(response.status===409&&body.install) { error(""); askInstall(retry); return null; }
-  if(!response.ok) throw new Error(body.error||t("error.request",{status:response.status}));
-  return body;
+  let pending=true, reading=false;
+  const update=async()=>{
+    if(reading) return;
+    reading=true;
+    try {
+      const info=await (await api("/api/info")).json();
+      if(pending) showModelReadiness(info);
+    } catch {}
+    finally { reading=false; }
+  };
+  const timer=setInterval(update,1000);
+  try {
+    const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const body=await response.json().catch(()=>({}));
+    if(response.status===409&&body.install) { error(""); askInstall(retry); return null; }
+    if(!response.ok) throw new Error(body.error||t("error.request",{status:response.status}));
+    return body;
+  } finally {
+    pending=false;
+    clearInterval(timer);
+    try {
+      const info=await (await api("/api/info")).json();
+      showModelReadiness(info);
+      if(["warming","transcribing","profiling"].includes(info.readiness)) void waitForModel();
+    } catch {}
+  }
 }
 // "Cover" on the current song: show its score, transcribing it first when it has none.
 async function showSongScore() {

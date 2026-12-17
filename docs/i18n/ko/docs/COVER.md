@@ -25,7 +25,7 @@ acemusic setup --sheetsage2
 acemusic sheetsage2 /path/to/models/sheetsage2
 ```
 
-고정된 모델 파일이 필요하며 별도 Python, 가상 환경, pip 설치 또는 FFmpeg는 필요하지 않습니다. 의존성과 CPU/Metal 전처리 검증은 끝났지만 출시 전 실제 모델 전사 검증이 필요합니다. 생성 전에 악보를 확인하세요.
+고정된 모델 파일이 필요하며 별도 Python, 가상 환경, pip 설치 또는 FFmpeg는 필요하지 않습니다. 고정된 전체 가중치로 M1 Mac mini(MPS)에서 8초 합성 오디오의 악보 변환에 성공했습니다. 긴 곡의 정확성을 보장하지는 않습니다. 악보 변환 중 생성 모델을 해제하고 종료 후 복구하므로 준비될 때까지 기다리세요. 생성 전에 악보를 확인하세요.
 
 **2. 커버를 생성합니다**. `cover-score/score.abc`를 사용합니다.
 

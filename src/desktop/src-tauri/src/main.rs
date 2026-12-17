@@ -170,11 +170,7 @@ fn setup_target(url: &tauri::Url) -> String {
 /// Bring the window back, from the tray or a second launch.
 fn open_launcher(app: &AppHandle, fragment: &str) {
     if let Some(window) = app.get_webview_window("main") {
-        let origin = if cfg!(windows) {
-            "http://tauri.localhost"
-        } else {
-            "tauri://localhost"
-        };
+        let origin = "tauri://localhost";
         let url = format!("{origin}/index.html{fragment}");
         let _ = window.navigate(url.parse().expect("static launcher URL"));
     }
