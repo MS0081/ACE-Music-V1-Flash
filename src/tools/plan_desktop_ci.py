@@ -80,7 +80,8 @@ def build_matrix(event_name, event, ref, paths=()):
     inputs = event.get("inputs", {})
     for platform, (runner, target, default_bundle, all_bundles, installer) in PLATFORMS.items():
         if manual:
-            if inputs.get("platform", "macos") not in {"all", platform}:
+            # Source sync and ordinary pushes must never produce a distribution candidate.
+            if ref != "refs/heads/M1-music" or inputs.get("platform", "macos") not in {"all", platform}:
                 continue
             product = inputs.get("product", "desktop")
             tasks = set()
@@ -93,6 +94,8 @@ def build_matrix(event_name, event, ref, paths=()):
             tasks = FULL
         else:
             tasks = affected_tasks(paths, platform)
+        if not manual:
+            tasks = tasks - PACKAGES
         if not tasks:
             continue
         full_formats = tagged or inputs.get("full_formats") == "true"

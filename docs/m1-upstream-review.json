@@ -1,0 +1,26 @@
+{
+  "reviewed": "929bfb7546387d5b4a5ef3135612af0c768a3977",
+  "review_date": "2026-12-17",
+  "integrated": {
+    "46d7021": "Retake PCM memory map",
+    "db0f91d": "Grouped-song recovery",
+    "5ba60df": "Bounded playback PCM",
+    "298351a": "Playback redraw reduction, seek and permission fallback (includes 7956123)",
+    "4b50cc8": "Uploaded metadata (includes fec75ff); retained M1 transcription readiness",
+    "8afcf42": "Early static localization (includes 1966505)",
+    "9ea8b04": "Narrow-window controls (includes d50a695)",
+    "14af4a4": "Independent playback worker during transcription and export",
+    "59cad0b": "On-demand native MP3 player"
+  },
+  "excluded": {
+    "4d5e59c/e4ca29c": "NVIDIA/ROCm low-VRAM path removed from product",
+    "3062a7a/ec93ecd": "NVIDIA GPU selection",
+    "04fdec1/0e53fdc": "NanoVLLM CUDA rounding",
+    "81ca0a6": "vLLM cancellation implementation removed from product",
+    "929bfb7": "Hygon DCU and ROCm vLLM only"
+  },
+  "deferred": {
+    "c982f79/6a26654": "Official version and release notes; M1 product version remains 0.3.0 until own release"
+  },
+  "policy": "Only the tracking ref is fetched. Review each new commit, selectively integrate compatible code, verify and commit on M1-music. Advance this explicit baseline only after review. No automatic merge, install, package, or publication."
+}

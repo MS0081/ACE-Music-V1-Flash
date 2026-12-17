@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from tools.build_desktop import engine_package, m1_bundle_plan
-from tools.plan_desktop_ci import build_matrix, FULL
+from tools.plan_desktop_ci import build_matrix, FULL, PACKAGES
 
 
 class M1DMGPlanTest(unittest.TestCase):
@@ -95,18 +95,19 @@ class DesktopCI(unittest.TestCase):
         tasks = pull_request("src/tools/install.sh", "src/desktop/src-tauri/src/main.rs")
         self.assertEqual(tasks, {"macos": {"check-desktop", "test-installer"}})
 
-    def test_build_changes_exercise_packaging(self):
-        self.assertTrue(
-            all("package-desktop" in tasks for tasks in pull_request("src/tools/build_desktop.py").values())
-        )
-        self.assertTrue(all("package-desktop" in tasks for tasks in pull_request("src/tools/audiocpp/install.py").values()))
-        self.assertTrue(all(tasks == FULL for tasks in pull_request(".github/workflows/desktop.yml").values()))
+    def test_build_changes_run_checks_without_automatic_packaging(self):
+        for path in ("src/tools/build_desktop.py", "src/tools/audiocpp/install.py"):
+            self.assertEqual(pull_request(path), {"macos": {"check-desktop"}})
+        self.assertEqual(pull_request(".github/workflows/desktop.yml"), {"macos": FULL - PACKAGES})
+        rows = build_matrix("push", {}, "refs/heads/M1-music", ["src/tools/build_m1_runtime.py"])["include"]
+        self.assertEqual(rows[0]["tasks"], ["check-desktop"])
+        self.assertEqual(build_matrix("workflow_dispatch", {"inputs": {"product": "desktop"}}, "refs/heads/main")["include"], [])
 
     def test_platform_specific_changes(self):
         self.assertEqual(pull_request("src/crates/acemusic/src/daemon/windows_job.rs"), {})
         self.assertEqual(pull_request("src/desktop/src-tauri/tauri.linux.conf.json"), {})
         for path in ("src/tools/build_m1_runtime.py", "src/tools/package_m1_dmg.sh", "src/tests/test_m1_runtime.py"):
-            self.assertEqual(pull_request(path), {"macos": {"check-desktop", "package-desktop"}})
+            self.assertEqual(pull_request(path), {"macos": {"check-desktop"}})
 
     def test_manual_cli_has_no_desktop_steps(self):
         event = {"inputs": {"product": "cli"}}
@@ -123,4 +124,4 @@ class DesktopCI(unittest.TestCase):
         self.assertEqual((row["target"], row["os"], row["bundles"], row["offline"]), ("aarch64-apple-darwin", "macos-26", "dmg", False))
         rows = build_matrix("push", {}, "refs/tags/v1")["include"]
         self.assertEqual(len(rows), 1)
-        self.assertEqual(set(rows[0]["tasks"]), FULL)
+        self.assertEqual(set(rows[0]["tasks"]), FULL - PACKAGES)

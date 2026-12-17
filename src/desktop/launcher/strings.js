@@ -343,7 +343,7 @@ const STRINGS = {
     "status.starting_service": "正在启动常驻服务…",
     "status.restarting": "正在停止运行中的服务，以应用新设置…",
     "status.uv_found": "使用 uv：{path}",
-    "status.uv_install": "正在为 ACE Music 安装 uv（不改动 shell 配置）…",
+    "status.uv_install": "正在为 M1-Music 安装 uv（不改动 shell 配置）…",
     "status.setup_wait": "正在等待另一个环境安装完成…",
     "status.env_reused": "Python 环境已就绪，沿用已安装的依赖。",
     "status.env_restored": "已验证现有的 Python 环境，无需重装，已恢复它的就绪标记。",

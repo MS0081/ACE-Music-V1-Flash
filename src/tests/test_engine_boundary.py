@@ -1,5 +1,6 @@
 """Check ownership and recovery without loading model weights."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -39,6 +40,29 @@ with protocol_output() as output:
         self.assertEqual(result.stdout.splitlines(), ['{"version":1}'])
         self.assertIn("native log", result.stderr)
         self.assertIn("worker log", result.stderr)
+
+    def test_playback_can_read_committed_audio_during_a_slow_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executor = Executor(SimpleNamespace(out=Path(directory), fixed_window=False), lambda _: None)
+            song = executor.root / "song"
+            song.mkdir()
+            samples = np.arange(32, dtype="<f4").reshape(-1, 2)
+            samples.tofile(song / "audio.f32")
+            request = {
+                "id": "song",
+                "samples": len(samples),
+                "track": False,
+                "start": 2,
+                "end": 8,
+                "file": "range.f32",
+            }
+
+            # Keep the export lock occupied until the independent playback read completes.
+            # Release it before joining the worker even when the regression times out.
+            with ThreadPoolExecutor(max_workers=1) as playback:
+                with executor.media_lock:
+                    reply = playback.submit(executor.handle, "pcm", request).result(timeout=5)
+            self.assertEqual((song / reply["file"]).read_bytes(), samples[2:8].tobytes())
 
     def test_pcm_ranges_reuse_gain_only_for_the_same_recording(self):
         from acemusic import audio_output

@@ -6,9 +6,11 @@ import tempfile
 import threading
 import wave
 from unittest.mock import patch
+from contextlib import ExitStack
 import unittest
 from pathlib import Path
 
+from tools import build_m1_runtime as runtime
 from tools.build_m1_runtime import mach_o, prune_foreign_runtime, source_digest, verify_macos_files
 from tools.m1_uninstall import plan, remove, live_service, owned_custom_root, MARKER, PRODUCT_ID, main
 
@@ -161,6 +163,132 @@ class PrivateRuntimeTest(unittest.TestCase):
             root.symlink_to(home, target_is_directory=True)
             with self.assertRaises(SystemExit):
                 plan(root, home, False)
+
+
+class IncrementalRuntimeTest(unittest.TestCase):
+    """Exercise the real transaction logic with tiny files, never another Python environment."""
+
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.stage = self.root / "target/runtime"
+        self.stage.mkdir(parents=True)
+        self.python = self.stage / "python/bin/python3.13"
+        self.python.parent.mkdir(parents=True)
+        self.python.write_text("fixture interpreter")
+        self.receipt = self.stage / "runtime-info.json"
+        self.pending = self.stage / "runtime-info.pending.json"
+        self.req = self.stage / "requirements.lock.txt"
+        self.req.write_text("example==1\n")
+        self.lock = self.root / "uv.lock"
+        self.lock.write_text("old lock")
+        self.receipt.write_text(json.dumps({"arch": "arm64", "macos_minimum": runtime.MACOS_MINIMUM,
+            "python": "3.13.18", "app_version": runtime.PROJECT_VERSION, "extras": list(runtime.EXTRAS),
+            "lock_sha256": runtime.digest(self.lock)}))
+        (self.root / "acemusic").mkdir()
+        (self.root / "acemusic/engine.py").write_text("# fixture")
+        for name in ("pyproject.toml", "LICENSE"):
+            (self.root / name).write_text("fixture")
+        self.calls = []
+        self.failure = None
+        self.new_req = "example==2\n"
+        self.stack.enter_context(patch.object(runtime, "ROOT", self.root))
+        self.stack.enter_context(patch.object(runtime, "source_digest", side_effect=lambda: source_digest(self.root)))
+        self.stack.enter_context(patch.object(runtime, "verify_macos_files"))
+        self.stack.enter_context(patch.object(runtime, "probe_runtime"))
+        self.stack.enter_context(patch.object(runtime, "run", side_effect=self.fake_run))
+        self.stack.enter_context(patch.object(runtime.subprocess, "check_output", side_effect=self.fake_output))
+        self.lock.write_text("new lock")
+
+    def fake_output(self, args, **kwargs):
+        if "--version" in args:
+            return f"uv {runtime.UV_VERSION}"
+        return "3.13.18\n"
+
+    def fake_run(self, *args, **kwargs):
+        args = tuple(str(arg) for arg in args)
+        self.calls.append(args)
+        if args[1] == "export":
+            Path(args[args.index("--output-file")+1]).write_text(self.new_req)
+        elif args[1:3] == ("pip", "sync"):
+            if "--dry-run" in args:
+                if self.failure == "dry-run":
+                    raise subprocess.CalledProcessError(1, args)
+            else:
+                assert not self.receipt.exists() and self.pending.exists()
+                if self.failure == "sync":
+                    raise subprocess.CalledProcessError(1, args)
+        elif args[1] == "build":
+            folder = Path(args[args.index("--out-dir")+1])
+            folder.mkdir()
+            (folder / "acemusic-test.whl").write_bytes(b"fixture wheel")
+        elif args[1:3] == ("pip", "check") and self.failure == "check":
+            raise subprocess.CalledProcessError(1, args)
+
+    def run_prepare(self, update=False):
+        # _prepare is platform-independent once the public host check and guard succeed.
+        with runtime.stage_guard(self.stage):
+            runtime._prepare(self.stage, "uv", update)
+
+    def test_changed_lock_requires_explicit_update(self):
+        with self.assertRaisesRegex(SystemExit, "Dependency lock changed"):
+            self.run_prepare()
+        self.assertTrue(self.receipt.exists())
+        self.assertFalse(self.pending.exists())
+        self.assertFalse((self.stage / "requirements.check.txt").exists())
+        self.assertEqual(self.req.read_text(), "example==1\n")
+
+    def test_failed_preflight_preserves_receipt(self):
+        self.failure = "dry-run"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_prepare(True)
+        self.assertTrue(self.receipt.exists())
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.req.read_text(), "example==1\n")
+
+    def test_interrupted_sync_blocks_embed_and_retries_same_stage(self):
+        self.failure = "sync"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_prepare(True)
+        self.assertFalse(self.receipt.exists())
+        self.assertTrue(self.pending.exists())
+        with self.assertRaisesRegex(SystemExit, "Runtime update incomplete"):
+            runtime.embed(self.stage, self.root / "M1-Music.app")
+        with self.assertRaisesRegex(SystemExit, "Runtime update incomplete"):
+            self.run_prepare()
+        self.failure = None
+        self.run_prepare(True)
+        self.assertEqual(self.req.read_text(), self.new_req)
+        self.assertEqual(json.loads(self.receipt.read_text())["lock_sha256"], runtime.digest(self.lock))
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(list(self.stage.glob("m1-wheel-*")), [])
+        self.assertEqual(list((self.root / "target").iterdir()), [self.stage])
+
+    def test_failed_final_check_keeps_pending_until_verified(self):
+        self.failure = "check"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_prepare(True)
+        self.assertFalse(self.receipt.exists())
+        self.assertTrue(self.pending.exists())
+        self.failure = None
+        self.run_prepare(True)
+        self.assertTrue(self.receipt.exists())
+        self.assertFalse(self.pending.exists())
+
+    def test_stage_excludes_concurrent_build_and_external_paths(self):
+        with runtime.stage_guard(self.stage):
+            with self.assertRaisesRegex(SystemExit, "already being prepared"):
+                with runtime.stage_guard(self.stage):
+                    raise AssertionError("second lock was granted")
+        with self.assertRaisesRegex(SystemExit, "project target"):
+            with runtime.stage_guard(self.root):
+                pass
+        self.req.unlink()
+        self.req.symlink_to(self.lock)
+        with self.assertRaisesRegex(SystemExit, "Refusing symlink"):
+            self.run_prepare(True)
+        self.assertEqual(self.lock.read_text(), "new lock")
 
 
 if __name__ == "__main__":

@@ -49,10 +49,14 @@ jobs:
           sparse-checkout: |
             /src/tools/plan_desktop_ci.py
             /src/tools/build_desktop.py
+            /src/tools/review_m1_upstream.py
             /src/tests/__init__.py
             /src/tests/test_desktop_ci.py
-      - name: Check change classification
-        run: python3 -m unittest discover -s src/tests -t src -p "test_desktop_ci.py"
+            /src/tests/test_m1_upstream_review.py
+      - name: Check change classification and official review guard
+        run: |
+          python3 -m unittest discover -s src/tests -t src -p "test_desktop_ci.py"
+          python3 -m unittest discover -s src/tests -t src -p "test_m1_upstream_review.py"
       - id: plan
         run: python3 src/tools/plan_desktop_ci.py
 
@@ -143,6 +147,7 @@ jobs:
         run: |
           for script in src/desktop/launcher/*.js; do node --check "$script"; done
           node --test src/tests/web/*.test.cjs
+          PYTHONPATH=src python -m unittest tests.test_m1_runtime.IncrementalRuntimeTest
           python src/tools/build_desktop.py --target "$TARGET" --cli-binary "target/$PROFILE/acemusic$SUFFIX" --stage-only
           cargo clippy --locked --manifest-path src/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path src/desktop/src-tauri/Cargo.toml
@@ -176,7 +181,7 @@ jobs:
           test -n "$version"
           curl -LsSf "https://astral.sh/uv/$version/install.sh" | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/m1-uv" sh
           "$RUNNER_TEMP/m1-uv/uv" python install 3.13
-          python src/tools/build_m1_runtime.py prepare --stage "$RUNNER_TEMP/m1-runtime" --uv "$RUNNER_TEMP/m1-uv/uv"
+          python src/tools/build_m1_runtime.py prepare --stage target/m1-embedded-runtime --uv "$RUNNER_TEMP/m1-uv/uv"
 
       - name: Build Apple Silicon DMG candidate (no publication)
         if: contains(matrix.tasks, 'package-desktop')
@@ -185,7 +190,7 @@ jobs:
         run: |
           python src/tools/build_desktop.py --target "$TARGET" --cli-binary "target/release/acemusic" \
             --bundles dmg --audiocpp-dir engine-stage --audiocpp-bundled \
-            --m1-runtime-dir "$RUNNER_TEMP/m1-runtime"
+            --m1-runtime-dir target/m1-embedded-runtime
 
       - name: Package standalone CLI
         if: contains(matrix.tasks, 'package-cli')

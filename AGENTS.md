@@ -31,7 +31,7 @@ and in Claude Code, `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then
 | `acemusic/lm/`, `options.py` | The language model's stages (`stages.py`), prompt format (`contract.py`), loop (`flash_loop.py`) and request options |
 | `acemusic/host/` | Hardware facts, UTF-8 streams, the PATH for tools such as FFmpeg, logging and load reports |
 | `acemusic/pipeline.py`, `timeline.py` | Workers and streaming windows |
-| `acemusic/backend/{mlx,pytorch,cpp}` | The three backends; `backend/README.md` covers PyTorch, vLLM, Windows, low memory and C++ |
+| `acemusic/backend/{mlx,pytorch,cpp}` | Apple Silicon MLX, Metal/CPU PyTorch, and native C++; `backend/README.md` retains clearly marked historical upstream material |
 | `acemusic/cover/library.py`, `sheetsage2_runner.py` | Uploads and SheetSage2 scores for covers |
 | `src/web/` | The page, compiled into the `acemusic` program by `daemon/web_files.rs`; `acemusic/data/examples.json` is the example list it shows |
 | `src/cpp/` | The C++ programs and model converters; `tools/acemusic-lm.cpp` is the language-model process and `tools/lm-report.h` its start-up report |
