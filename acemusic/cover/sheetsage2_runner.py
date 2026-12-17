@@ -102,7 +102,7 @@ def main():
     args = parser.parse_args()
     if args.runtime_check:
         missing = missing_dependencies()
-        write_result(args, {"ok": not missing, "missing": missing, "python": sys.version.split()[0]})
+        write_result(args, {"ok": not missing, "missing": missing, "python_version": sys.version.split()[0]})
         return
     if args.root is None:
         parser.error("--root is required unless --runtime-check is used")
@@ -114,7 +114,7 @@ def main():
     if missing or models:
         if args.check:
             write_result(args, {"ok": False, "missing": missing + models,
-                                "python": sys.version.split()[0]})
+                                "python_version": sys.version.split()[0]})
             return
         raise RuntimeError("M1-Music shared runtime or local SheetSage2 model incomplete: " + ", ".join(missing + models))
     import torch
@@ -132,7 +132,7 @@ def main():
             "torch": torch.__version__,
             "transformers": transformers.__version__,
             "torchaudio": torchaudio.__version__,
-            "python": sys.version.split()[0],
+            "python_version": sys.version.split()[0],
         }
     else:
         device = device_name(torch)

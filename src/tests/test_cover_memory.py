@@ -81,7 +81,10 @@ class CoverMemoryTests(unittest.TestCase):
                   patch.object(runner, "missing_models", return_value=[])):
                 runner.main()
             self.assertEqual(json.loads(result.read_text())["missing"], ["torchaudio"])
-            self.assertFalse(json.loads(result.read_text())["ok"])
+            report = json.loads(result.read_text())
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["python_version"], sys.version.split()[0])
+            self.assertNotIn("python", report)
 
 
     def test_rejects_incompatible_audio_extension(self):
@@ -123,6 +126,16 @@ class TranscriptionLifecycleTests(unittest.TestCase):
         # separately exercised by the native Mac acceptance probe.
         executor.bootstrap = Mock(side_effect=lambda: executor.info.update(readiness="ready"))
         return executor
+
+    def test_cover_preflight_preserves_interpreter_path_and_version(self):
+        from acemusic.cover.library import SheetSage2
+        with TemporaryDirectory() as folder:
+            executor = self.executor(folder)
+            with patch.object(SheetSage2, "run", return_value={"ok": True, "python_version": "3.13.18", "device": "mps"}):
+                report = executor.handle("cover_check", {"folder": folder})
+            self.assertEqual(report["python"], sys.executable)
+            self.assertEqual(report["python_version"], "3.13.18")
+            self.assertTrue(report["ready"])
 
     def test_transcription_parks_models_and_restores_after_success(self):
         from acemusic.cover.library import SheetSage2
