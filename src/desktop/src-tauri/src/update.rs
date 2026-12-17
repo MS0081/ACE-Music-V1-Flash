@@ -94,6 +94,8 @@ pub enum Trigger {
 
 /// Check at start, then once a day while the client runs.
 pub fn watch(app: &AppHandle) {
+    // M1-Music: do not create an updater background thread before signing is configured.
+    if !acemusic::update::READY { return; }
     let app = app.clone();
     std::thread::spawn(move || {
         // Let the window open first: the offer is a dialog over it.
@@ -107,11 +109,18 @@ pub fn watch(app: &AppHandle) {
 
 /// Check for a newer release on a thread of its own, and offer it.
 pub fn check(app: &AppHandle, trigger: Trigger) {
+    if !acemusic::update::READY {
+        if trigger == Trigger::Asked {
+            message(app, acemusic::update::DISABLED_REASON.to_owned(), MessageDialogKind::Info);
+        }
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || check_now(&app, trigger));
 }
 
 fn check_now(app: &AppHandle, trigger: Trigger) {
+    if !acemusic::update::READY { return; }
     if trigger == Trigger::Start && !acemusic::update::automatic(&acemusic::settings::read()) {
         return;
     }
@@ -122,8 +131,9 @@ fn check_now(app: &AppHandle, trigger: Trigger) {
     BUSY.store(false, Ordering::Release);
 }
 
-/// Ask the release manifest; `ACEMUSIC_UPDATE_URL` replaces it, as for the command line.
+/// M1-Music: only the independent product manifest after signing and release readiness.
 fn find(app: &AppHandle) -> Result<Option<Update>, String> {
+    if !acemusic::update::READY { return Err(acemusic::update::DISABLED_REASON.to_owned()); }
     let endpoint = acemusic::update::manifest_url()
         .parse()
         .map_err(|error| format!("{error}"))?;
@@ -138,7 +148,7 @@ fn find(app: &AppHandle) -> Result<Option<Update>, String> {
 fn message(app: &AppHandle, text: String, kind: MessageDialogKind) {
     app.dialog()
         .message(text)
-        .title("ACE Music")
+        .title("M1-Music")
         .kind(kind)
         .blocking_show();
 }
@@ -208,7 +218,7 @@ fn run(app: &AppHandle, trigger: Trigger) {
     let answer = app
         .dialog()
         .message(text)
-        .title("ACE Music")
+        .title("M1-Music")
         .buttons(MessageDialogButtons::YesNoCancelCustom(
             install.clone(),
             skip.clone(),
@@ -257,7 +267,7 @@ fn offer_restart(app: &AppHandle, version: &str) {
     let answer = app
         .dialog()
         .message(text)
-        .title("ACE Music")
+        .title("M1-Music")
         .buttons(MessageDialogButtons::OkCancelCustom(
             now.clone(),
             on_quit.clone(),
@@ -305,7 +315,7 @@ fn download(app: &AppHandle, update: &Update, shown: bool) -> Result<Vec<u8>, St
         || {},
     ));
     if let Some(window) = &window {
-        let _ = window.set_title("ACE Music");
+        let _ = window.set_title("M1-Music");
     }
     downloaded.map_err(|error| error.to_string())
 }
@@ -332,6 +342,7 @@ fn prepare_service(
 /// its program and the new client starts the new one), install, and restart when asked. A
 /// service someone else started keeps running.
 fn install_pending(app: &AppHandle, restart: bool) -> Result<(), String> {
+    if !acemusic::update::READY { return Ok(()); }
     let pending = app.state::<Pending>();
     let launcher = app.state::<Arc<Launcher>>();
     let labels = app.state::<Current>();
@@ -432,12 +443,9 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(config["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(env!("CARGO_PKG_VERSION"), acemusic::update::CURRENT);
-        assert!(
-            !config["plugins"]["updater"]["pubkey"]
-                .as_str()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!acemusic::update::READY);
+        assert_eq!(config["plugins"]["updater"]["pubkey"], "");
+        assert_eq!(config["plugins"]["updater"]["endpoints"][0], acemusic::update::manifest_url());
     }
 
     /// Every message the updater shows has its text in every language.

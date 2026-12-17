@@ -9,12 +9,33 @@ import gzip
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# M1-Music modification: keep the fresh product source unpublishable until its
+# isolated data paths, embedded runtime and actual macOS 15 acceptance are ready.
+M1_TARGET = "aarch64-apple-darwin"
+
+def m1_preflight(args, environ, system, machine):
+    target = args.target or M1_TARGET
+    if target != M1_TARGET:
+        raise ValueError(f"M1-Music supports only {M1_TARGET}; got {target}")
+    if system != "Darwin" or machine != "arm64":
+        raise ValueError("M1-Music desktop builds require a native Apple Silicon Mac")
+    if args.online_webview or args.windows_sign_command:
+        raise ValueError("Windows installer options are not supported in M1-Music")
+    if args.bundles and not set(args.bundles.split(",")) <= {"app", "dmg"}:
+        raise ValueError("M1-Music supports only app and dmg bundle formats")
+    if environ.get("TAURI_SIGNING_PRIVATE_KEY") or environ.get("TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+        raise ValueError("M1-Music updater signing is disabled until an independent key is configured")
+    if not (args.no_bundle or args.stage_only):
+        raise ValueError("M1-Music installable packaging is blocked pending product isolation and release acceptance")
+    return target
 
 
 ENGINES = {
@@ -65,7 +86,10 @@ def main():
     engine.add_argument("--audiocpp-local", action="store_true", help="Local trials only. Read the separate engine on this machine")
     engine.add_argument("--audiocpp-bundled", action="store_true", help="Include the compressed engine for CI trials")
     args = parser.parse_args()
-    target = args.target or subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+    try:
+        target = m1_preflight(args, os.environ, platform.system(), platform.machine())
+    except ValueError as error:
+        parser.error(str(error))
     suffix = ".exe" if "windows" in target else ""
     binary = args.cli_binary
     if binary is None:
@@ -133,9 +157,7 @@ def main():
         if "apple-darwin" in target and bundles and "app" not in bundles.split(","):
             # macOS updates replace the .app, so it is archived beside the .dmg.
             bundles = "app," + bundles
-    if args.debug:
-        # A debug client may read a test manifest from http://localhost (ACEMUSIC_UPDATE_URL).
-        config["plugins"] = {"updater": {"dangerousInsecureTransportProtocol": True}}
+    # M1-Music never relaxes transport or enables the upstream signing channel.
     if bundles:
         command.extend(["--bundles", bundles])
     windows = {}

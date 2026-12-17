@@ -1,37 +1,26 @@
-//! Whether a newer release is published, for the command line, the service and the desktop.
-//!
-//! The release holds `latest.json`, the manifest the desktop's updater installs from
-//! (`src/tools/write_update_manifest.py`); its `version` is the newest release. A release
-//! published before the manifest existed is found through GitHub's latest-release API.
-//! The request carries nothing about this computer, and `check_updates: false` in the
-//! settings file stops the automatic checks. `auto_download_updates: true` lets the desktop
-//! client download a release it finds by itself and install it when nothing is generating
-//! or when it quits; it is off unless the user turns it on.
+//! M1-Music product rebuild: independent update channel, disabled until release signing.
+//! The upstream ACE updater is deliberately not used by this product.
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 
 /// The repository releases are published in.
-pub const REPOSITORY: &str = "ACE-Music/ACE-Music-V1-Flash";
+pub const REPOSITORY: &str = "MS0081/ACE-Music-V1-Flash";
+pub const READY: bool = false;
+pub const DISABLED_REASON: &str = "M1-Music updates are disabled until independent signing and release acceptance are complete";
 /// The settings field that turns the check at start on (missing: on) or off.
-pub const AUTO: &str = "check_updates";
+pub const AUTO: &str = "m1_check_updates";
 /// The settings field that lets the desktop client download a new release by itself
 /// (missing: off).
-pub const AUTO_DOWNLOAD: &str = "auto_download_updates";
+pub const AUTO_DOWNLOAD: &str = "m1_auto_download_updates";
 /// The settings field naming a version the user chose to skip.
-pub const SKIPPED: &str = "skipped_update";
+pub const SKIPPED: &str = "m1_skipped_update";
 /// This program's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
-/// Where the manifest is read: `ACEMUSIC_UPDATE_URL` when set (a test server, a mirror),
-/// else the latest release's `latest.json`.
+/// The only permitted product manifest; no runtime URL override or upstream fallback.
 pub fn manifest_url() -> String {
-    std::env::var("ACEMUSIC_UPDATE_URL")
-        .ok()
-        .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!("https://github.com/{REPOSITORY}/releases/latest/download/latest.json")
-        })
+    format!("https://github.com/{REPOSITORY}/releases/latest/download/latest.json")
 }
 
 /// The page of a release, for people who install by hand.
@@ -42,14 +31,14 @@ pub fn release_page(version: &str) -> String {
     )
 }
 
-/// Whether the automatic check is on: it is unless the settings turn it off.
+/// Checks require both a configured independent channel and explicit opt-in.
 pub fn automatic(settings: &Value) -> bool {
-    settings[AUTO] != false
+    READY && settings[AUTO] == true
 }
 
 /// Whether the desktop client may download a release it finds without asking first.
 pub fn auto_download(settings: &Value) -> bool {
-    settings[AUTO_DOWNLOAD] == true
+    READY && settings[AUTO_DOWNLOAD] == true
 }
 
 /// The numeric parts of a version ("v0.2.10" is 0, 2, 10). A pre-release suffix
@@ -131,18 +120,13 @@ fn parse(answer: &Value) -> Result<Found> {
     Ok(Found { version, notes })
 }
 
-/// Ask which version is the newest: the manifest, else (when the release has none) GitHub's
-/// latest release. A failure says why; nothing is retried.
+/// No network request before independent product release readiness. Never fall back to releases metadata.
 pub fn latest() -> Result<Found> {
-    let url = manifest_url();
-    if let Some(manifest) = read_json(&url)? {
-        return parse(&manifest);
+    if !READY {
+        bail!("{DISABLED_REASON}");
     }
-    if std::env::var_os("ACEMUSIC_UPDATE_URL").is_some() {
-        bail!("{url} was not found");
-    }
-    let api = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
-    parse(&read_json(&api)?.context("No release is published yet")?)
+    let manifest = read_json(&manifest_url())?.context("No M1-Music manifest is published yet")?;
+    parse(&manifest)
 }
 
 /// The last check this process made, so that pages opened again do not ask again.
@@ -181,6 +165,7 @@ pub fn status() -> Value {
     let settings = crate::settings::read();
     let mut status = json!({
         "current": CURRENT,
+        "configured": READY,
         "auto": automatic(&settings),
         "auto_download": auto_download(&settings),
         "skipped": settings[SKIPPED].as_str(),
@@ -206,12 +191,14 @@ pub fn save_choices(choices: &Value) -> Result<()> {
         match name.as_str() {
             "auto" => {
                 let auto = value.as_bool().context("auto must be true or false")?;
+                if auto && !READY { bail!("{DISABLED_REASON}"); }
                 saved.insert(AUTO.into(), json!(auto));
             }
             "auto_download" => {
                 let enabled = value
                     .as_bool()
                     .context("auto_download must be true or false")?;
+                if enabled && !READY { bail!("{DISABLED_REASON}"); }
                 saved.insert(AUTO_DOWNLOAD.into(), json!(enabled));
             }
             "skip" => {
@@ -262,13 +249,13 @@ mod tests {
     }
 
     #[test]
-    fn downloading_by_itself_is_off_unless_turned_on() {
-        assert!(!auto_download(&json!({})));
-        assert!(!auto_download(&json!({AUTO_DOWNLOAD: false})));
-        assert!(!auto_download(&json!({AUTO_DOWNLOAD: "yes"})));
-        assert!(auto_download(&json!({AUTO_DOWNLOAD: true})));
-        // Checking at start stays on by default, downloading does not.
-        assert!(automatic(&json!({})));
+    fn m1_update_channel_is_closed_even_if_settings_opt_in() {
+        assert!(!READY);
+        assert!(!auto_download(&json!({AUTO_DOWNLOAD: true})));
+        assert!(!automatic(&json!({AUTO: true})));
+        assert!(latest().unwrap_err().to_string().contains(DISABLED_REASON));
+        assert_eq!(manifest_url(), "https://github.com/MS0081/ACE-Music-V1-Flash/releases/latest/download/latest.json");
+        assert!(save_choices(&json!({"auto": true})).is_err());
     }
 
     #[test]

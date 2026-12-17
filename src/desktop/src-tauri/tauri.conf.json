@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ACE Music",
+  "productName": "M1-Music",
   "version": "0.3.1",
-  "identifier": "ai.acemusic.desktop",
+  "identifier": "com.braindumplabs.m1music",
   "build": {
     "frontendDist": "../launcher"
   },
@@ -15,27 +15,39 @@
         {
           "identifier": "launcher",
           "description": "Only the bundled setup page can control installation. The served music page has no native IPC permissions.",
-          "windows": ["main"],
-          "permissions": ["core:default"]
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "core:default"
+          ]
         }
       ]
     }
   },
   "bundle": {
-    "active": true,
-    "targets": "all",
-    "externalBin": ["binaries/acemusic"],
-    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
-    "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller" },
-      "nsis": { "installMode": "currentUser" }
-    }
+    "active": false,
+    "targets": [
+      "dmg"
+    ],
+    "externalBin": [
+      "binaries/acemusic"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "15.0"
+    },
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0QURFQzMwMkYzQkRBN0UKUldSKzJqc3ZNT3l0SkRIbXVWZkdJZEJhVmpVRUUxQllQek5lNUMrNGduam9xbjBleHVqYlREaDIK",
-      "endpoints": ["https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/latest.json"],
-      "windows": { "installMode": "passive" }
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/MS0081/ACE-Music-V1-Flash/releases/latest/download/latest.json"
+      ]
     }
   }
 }

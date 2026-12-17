@@ -1,3 +1,11 @@
+# M1-Music — Apple Silicon redevelopment
+
+**Development source only. No installable or ready-to-publish release has been produced from this new baseline.**
+
+This branch is the independent M1-Music adaptation of ACE Music V1 Flash, based on official `main` at `929bfb7546387d5b4a5ef3135612af0c768a3977` (v0.3.1-era). Target: Apple Silicon M1 and later, macOS 15.0 and above; full compatibility is not verified. Current package/update gates remain closed. See [rebuild status](docs/m1-rebuild.md). The following upstream documentation is retained for historical and technical reference, including its original installation links; these are **not** M1-Music releases. Source and separate model licenses and attribution remain in force.
+
+---
+
 <p align="center"><img src="docs/images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>

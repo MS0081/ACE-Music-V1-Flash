@@ -212,7 +212,7 @@ fn leave(app: &AppHandle) {
                 .text("stop_failed_running", &format!("{error:#}"));
             app.dialog()
                 .message(text)
-                .title("ACE Music")
+                .title("M1-Music")
                 .blocking_show();
         }
         app.exit(0);
@@ -350,7 +350,7 @@ fn main() {
             show_window(app)
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // M1-Music rebuild: the independent updater is not registered until its key is ready.
         // The plugin's own link script would hand a target="_blank" click to IPC, which the
         // served music page may not use (it has no IPC permissions), so the click was dropped.
         // Without it the click reaches on_navigation below, which opens the system browser.
@@ -402,7 +402,7 @@ fn main() {
             // The tray icon: a click shows the window, its menu (from build_menus) shows it
             // or quits.
             let mut tray = TrayIconBuilder::with_id("main")
-                .tooltip("ACE Music")
+                .tooltip("M1-Music")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -428,7 +428,7 @@ fn main() {
             let setup = app.handle().clone();
             let updates = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("ACE Music")
+                .title("M1-Music")
                 .inner_size(1280.0, 850.0)
                 .min_inner_size(800.0, 600.0)
                 // Tauri's native drop handler claims every drag over the window, so the
@@ -545,7 +545,7 @@ fn main() {
                             .text("stop_failed", &format!("{error:#}"));
                         app.dialog()
                             .message(text)
-                            .title("ACE Music")
+                            .title("M1-Music")
                             .blocking_show();
                     }
                 });
@@ -553,7 +553,7 @@ fn main() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("Could not start ACE Music desktop")
+        .expect("Could not start M1-Music desktop")
         .run(|app, event| {
             // A release downloaded and left for later is installed as the client quits.
             if let tauri::RunEvent::Exit = event {

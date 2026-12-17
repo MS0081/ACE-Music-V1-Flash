@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## M1-Music product rebuild (branch-specific)
+
+This branch restarts from the exact official ACE main source. M1-Music is an independent Apple Silicon macOS product; target `aarch64-apple-darwin`, minimum OS requirement macOS 15.0 (not an achieved compatibility claim). Preserve the Apache source license and ACE/model attribution. Never advertise or publish as ACE's official product. Do not restore unrelated platforms or the upstream signing key. Installable packages and automatic update are intentionally blocked until the product data/service/runtime isolation, real macOS 15 validation and independent signing are complete. Do not treat a source sync or static test as an accepted release. The existing upstream engineering notes below still describe source structure and tests, but their other-platform setup and upstream release commands are reference only.
+
 Notes for coding agents working in this repository or using what it builds. People should start with the [README](README.md).
 
 ## What this is
