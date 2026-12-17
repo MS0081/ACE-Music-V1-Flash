@@ -39,6 +39,16 @@ function web(saved, preferences) {
   return ctx;
 }
 
+test('ACE Music attribution stays visible and clickable across languages and narrow windows', () => {
+  const html = read('src/web/index.html');
+  const css = read('src/web/style.css');
+  const link = html.match(/<a class="online"[^>]*href="https:\/\/acemusic\.ai\/"[^>]*>([\s\S]*?)<\/a>/);
+  assert.ok(link);
+  assert.match(link[1], /<span>ACE Music<\/span>/);
+  assert.doesNotMatch(link[1], /data-i18n=/);
+  assert.doesNotMatch(css, /\.online\s*(?:,|\{)[^{}]*?(?:display\s*:\s*none|visibility\s*:\s*hidden)/);
+});
+
 test('the system preferences, saved language and text direction agree', () => {
   const ctx = web('unrecognized', ['de-DE', 'ar-EG']);
   vm.runInContext('applyStatic()', ctx);

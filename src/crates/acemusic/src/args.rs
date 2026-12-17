@@ -421,7 +421,7 @@ pub fn parser() -> Command {
         .disable_help_subcommand(true)
         .disable_version_flag(true)
         .arg(Arg::new("version").long("version").short('V').action(ArgAction::SetTrue))
-        .after_help("ACEMUSIC_HOST selects the service. ps only checks status. Built-in examples work offline.")
+        .after_help("ACEMUSIC_HOST selects the service. ps only checks status. Built-in examples work offline.\nModel attribution: ACE Music — https://acemusic.ai")
         .subcommand(model_source(client("setup", "Prepare the shared Python environment with uv; does not start models"))
             .arg(flag("with-drafter", "Include the compatible full DSpark drafter for Flash MLX")))
         .subcommand(client("hardware", "Show this computer's GPU and the launch configuration chosen for it"))

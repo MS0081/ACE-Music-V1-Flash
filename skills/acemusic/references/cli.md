@@ -47,6 +47,7 @@ Options:
   -h, --help     Print help
 
 ACEMUSIC_HOST selects the service. ps only checks status. Built-in examples work offline.
+Model attribution: ACE Music — https://acemusic.ai
 ```
 
 ## setup

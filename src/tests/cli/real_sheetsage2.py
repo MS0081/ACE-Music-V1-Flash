@@ -1,7 +1,8 @@
 """Opt-in real Mac score acceptance using already downloaded, pinned noncommercial weights.
 
-No downloads, package installation, user library writes or generation model startup.
-Pass the existing binary, interpreter and model root explicitly.
+No downloads, package installation or user library writes. Pass the existing
+binary, interpreter and model root explicitly. With --flash-models, also verify
+actual resident MLX workers park for transcription, restore, and generate audio.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -33,7 +34,97 @@ def fixture_audio():
     return buf.getvalue()
 
 
-def accept(binary, python, models, work):
+def descendants(parent):
+    """Inspect only descendants of the service owned by this test."""
+    children = {}
+    todo = [parent]
+    while todo:
+        pid = todo.pop()
+        query = subprocess.run(["/usr/bin/pgrep", "-P", str(pid)], capture_output=True, text=True)
+        for word in query.stdout.split():
+            if not word.isdigit() or int(word) in children:
+                continue
+            child = int(word)
+            out = subprocess.run(["/bin/ps", "-p", word, "-o", "command="],
+                                 capture_output=True, text=True)
+            if out.returncode == 0 and out.stdout.strip():
+                children[child] = out.stdout.strip()
+                todo.append(child)
+    return children
+
+
+def mlx_workers(children):
+    return {pid for pid, command in children.items() if "acemusic.backend.mlx." in command}
+
+
+def wait_ready(call, service, label, timeout=900):
+    start = time.monotonic()
+    last = None
+    while time.monotonic() - start < timeout:
+        if service.poll() is not None:
+            raise RuntimeError(f"{label}: service exited {service.returncode}")
+        try:
+            info = call("/api/info", timeout=4)
+        except OSError:
+            time.sleep(1)
+            continue
+        state = info.get("readiness")
+        if state != last:
+            print(label, state, round(time.monotonic() - start, 1), flush=True)
+            last = state
+        if state == "failed":
+            raise RuntimeError(f"{label}: {info}")
+        if state == "ready":
+            workers = mlx_workers(descendants(service.pid))
+            assert workers and (info.get("lm_resident") or info.get("audio_resident")), info
+            assert info.get("flash_precision") == "4-bit", info
+            assert info.get("lm_backend") == "mlx" and info.get("audio_backend") == "mlx", info
+            print(label + "_READY", {"workers": sorted(workers), "seconds": round(time.monotonic()-start, 2),
+                  "lm_resident": info.get("lm_resident"), "audio_resident": info.get("audio_resident")}, flush=True)
+            return workers
+        time.sleep(2)
+    raise TimeoutError(label)
+
+
+def verify_generation(call, service, binary, env, work):
+    import numpy as np
+    import soundfile as sf
+
+    start = time.monotonic()
+    job = call("/api/sessions", {"caption": "A gentle acoustic instrumental piano melody, soft guitar, warm calm atmosphere",
+                                 "lyrics": "", "duration": 10, "seed": 1129, "abc": False, "music": True})
+    key = job["id"]
+    print("REAL_FLASH_GENERATION_STARTED", key, flush=True)
+    last = None
+    while time.monotonic() - start < 1800:
+        if service.poll() is not None:
+            raise RuntimeError("Service exited during generation")
+        current = call("/api/sessions/" + key, timeout=10)
+        state = current["status"]
+        if state != last:
+            print("REAL_FLASH_GENERATION", state, round(time.monotonic()-start, 2), flush=True)
+            last = state
+        if state == "complete":
+            break
+        if state in ("failed", "stopped", "paused", "cancelled", "error"):
+            raise RuntimeError(f"Unexpected generation status: {current}")
+        time.sleep(3)
+    else:
+        raise TimeoutError("Actual Flash generation exceeded 1800 s")
+    out = work / "generated.flac"
+    export = subprocess.run([str(binary), "export", key, "-o", str(out), "--json"],
+                            env=env, capture_output=True, text=True, timeout=120)
+    assert export.returncode == 0, export.stderr
+    audio, rate = sf.read(out, always_2d=True)
+    assert rate == 48000 and audio.shape == (480000, 2), (rate, audio.shape)
+    assert np.isfinite(audio).all() and np.sqrt(np.mean(audio**2)) > 1e-5
+    print("REAL_FLASH_AUDIO_VERIFIED", {"frames": len(audio), "rate": rate, "channels": audio.shape[1],
+          "rms": float(np.sqrt(np.mean(audio**2))), "bytes": out.stat().st_size,
+          "seconds": round(time.monotonic()-start, 2)}, flush=True)
+    assert call("/api/info")["readiness"] == "ready"
+
+
+def accept(binary, python, models, work, flash_models=None):
     if not all((models / "sheetsage2" / folder / "model.safetensors").is_file()
                for folder in ("SheetSage2", "MERT-v2-FullSong")):
         raise ValueError("Both pinned, licensed model weights must already be present")
@@ -41,8 +132,9 @@ def accept(binary, python, models, work):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     host = f"http://127.0.0.1:{port}"
+    (work / "tmp").mkdir()
     env = dict(os.environ, ACEMUSIC_PYTHON=str(python), ACEMUSIC_HOST=host,
-               ACEMUSIC_DEFER_MODELS="1", XDG_CONFIG_HOME=str(work / "config"),
+               TMPDIR=str(work / "tmp"), ACEMUSIC_DEFER_MODELS="1", XDG_CONFIG_HOME=str(work / "config"),
                XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"),
                HF_HOME=str(work / "hf"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                PYTHONDONTWRITEBYTECODE="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
@@ -57,8 +149,11 @@ def accept(binary, python, models, work):
             return json.load(resp)
 
     with (work / "service.log").open("wb") as log:
-        service = subprocess.Popen([str(binary), "serve", "--models", str(models), "--out", str(work / "songs"),
-                                    "--port", str(port)], env=env, stdout=log, stderr=log)
+        command = [str(binary), "serve", "--models", str(flash_models or models), "--out", str(work / "songs"),
+                   "--port", str(port)]
+        if flash_models:
+            command.extend(["--model", "flash", "--backend", "mlx", "--lm-backend", "mlx", "--bits", "4", "--staged"])
+        service = subprocess.Popen(command, env=env, stdout=log, stderr=log)
         verified = False
         try:
             deadline = time.monotonic() + 60
@@ -84,12 +179,17 @@ def accept(binary, python, models, work):
             assert report["python_version"].startswith("3.13."), report
             print("REAL_MODEL_PRECHECK", {k: report.get(k) for k in
                   ("device", "torch", "transformers", "torchaudio", "python", "python_version")}, flush=True)
+            resident = set()
+            if flash_models:
+                assert call("/api/model/wake", {})["accepted"]
+                resident = wait_ready(call, service, "FLASH_INITIAL_WARMUP")
             song = call("/api/library/upload", fixture_audio(), {"X-Filename": "m1-transcription-test.wav",
                         "Content-Type": "application/octet-stream"}, timeout=90)
             key = song["id"]
             assert call("/api/sessions/" + key)["status"] == "complete"
             print("REAL_UPLOAD", key, flush=True)
             seen = False
+            parked = False
             pressure = []
             start = time.monotonic()
             with ThreadPoolExecutor(max_workers=1) as ex:
@@ -107,6 +207,15 @@ def accept(binary, python, models, work):
                                 print("MODEL_WAKE_BLOCKED", flush=True)
                             else:
                                 raise AssertionError("Model wake was not blocked")
+                        if flash_models and seen and not parked:
+                            children = descendants(service.pid)
+                            runner = {pid for pid, cmd in children.items()
+                                      if "sheetsage2_runner.py" in cmd and "--audio" in cmd}
+                            if runner:
+                                assert not mlx_workers(children), "Flash worker remained alive during actual inference"
+                                assert not resident.intersection(children), "Original resident worker not reaped"
+                                parked = True
+                                print("REAL_RESIDENT_WORKERS_PARKED", sorted(resident), sorted(runner), flush=True)
                         q = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
                                            capture_output=True, text=True, timeout=3)
                         if q.returncode == 0 and q.stdout.strip().isdigit():
@@ -122,9 +231,18 @@ def accept(binary, python, models, work):
                   "pressure_max": max(pressure) if pressure else None}, flush=True)
             cached = call("/api/sessions/" + key + "/score", {})
             assert cached["source"] == "song" and cached["abc"] == result["abc"], cached
-            assert call("/api/info")["readiness"] == "cold"
             print("CACHED_SCORE_VERIFIED", flush=True)
-        except BaseException:
+            if flash_models:
+                assert parked, "No actual model process handoff was observed"
+                restored = wait_ready(call, service, "FLASH_RESTORE_WARMUP")
+                assert not resident.intersection(restored), "Expected new workers after park"
+                print("REAL_RESIDENT_WORKERS_RESTORED", sorted(restored), flush=True)
+                verify_generation(call, service, binary, env, work)
+            else:
+                assert call("/api/info")["readiness"] == "cold"
+        except BaseException as error:
+            if isinstance(error, HTTPError):
+                print("HTTP_ERROR", error.code, error.read().decode(errors="replace")[:2000], flush=True)
             log.flush()
             print("SERVICE_LOG_TAIL", (work / "service.log").read_text(errors="replace")[-6000:], flush=True)
             raise
@@ -154,9 +272,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "python", "models", "work-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--flash-models", type=Path,
+                        help="Existing Flash model root; exercise actual resident models and generate afterwards")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="real-score-", dir=args.work_dir.resolve()) as tmp:
-        accept(args.binary.resolve(), args.python.resolve(), args.models.resolve(), Path(tmp))
+        accept(args.binary.resolve(), args.python.resolve(), args.models.resolve(), Path(tmp),
+               args.flash_models.resolve() if args.flash_models else None)
     print("REAL_SCORE_TEST_CLEANED", flush=True)
 
 

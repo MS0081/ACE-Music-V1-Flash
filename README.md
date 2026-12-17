@@ -1,15 +1,19 @@
 # M1-Music — Apple Silicon product branch
 
-M1-Music is the macOS ARM64 desktop product based on ACE Music Flash and the
-additional supported music engines. The desktop application is intended to use
+M1-Music is the macOS ARM64 desktop product based on [ACE Music](https://acemusic.ai)
+v1 Flash and the additional supported music engines. The desktop application is intended to use
 its own Python 3.13, MLX/Metal, PyTorch MPS and CPU fallback. The current release
 candidate requires macOS 26.2 or later; release acceptance is still in progress.
 
 Use the M1-Music desktop installer once it has passed acceptance. The developer
 CLI installer `src/tools/install.sh --archive FILE` accepts only a local
 archive with its sibling SHA-256 file and does not install Python or models.
-The optional SheetSage2 cover feature uses the shared Python 3.13 lock;
-real model transcription acceptance remains required. No separate environment is installed.
+The optional SheetSage2 cover feature uses the shared Python 3.13 lock; real
+noncommercial transcription has been verified on an Apple M1 with 16 GiB.
+No separate environment is installed. Model weights are not bundled in the app.
+Follow the [Flash Community License](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE),
+including its conditions on music generation services. SheetSage2 model weights
+are restricted to noncommercial use.
 
 The original ACE upstream documentation below is retained for model attribution
 and technical background. Its Linux, Windows, CUDA, ROCm, MUSA and vLLM
