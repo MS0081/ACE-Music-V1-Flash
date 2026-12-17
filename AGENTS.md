@@ -45,3 +45,12 @@ and in Claude Code, `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then
 - A backend change is checked against a reference implementation with numbers (for example SNR of latents or audio against the MLX or PyTorch output for the same inputs), and a new song is listened to before it is called right.
 - Speed and memory figures in the documentation are measured; say where and how.
 - Model weights are not in the repository; they are read from `models/` or `--models DIR`, and `acemusic download` fetches them (`src/crates/acemusic/src/fetch.rs`; its tests use a local HTTP fixture and download nothing).
+
+## M1-Music mandatory execution rules
+
+- Work on M1-music only; preserve upstream mirror branches unchanged. Review upstream changes selectively; never overwrite the product or automatically install dependencies.
+- Reuse the canonical target/m1-embedded-runtime, existing tools and model library. No additional environments, branches, installations or model downloads without explicit authorization.
+- Read authoritative project records and inspect actual state before editing. Continue implementation, tests, fixes, saving and cleanup within available permissions; do not stop merely after a read or test launch.
+- Finish the original bug fixes, lifecycle, Mac-only dependencies, Apple memory, shared Python, branding and final app acceptance before expanding scope.
+- Record actual changes, test results, commit IDs, cleanup and blockers in the project progress record. Never claim unverified completion.
+- Protect user data; remove only verified disposable build artifacts. Do not package or publish before source acceptance.
