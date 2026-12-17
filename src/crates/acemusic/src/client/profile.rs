@@ -46,7 +46,7 @@ fn no_recipe(options: &Value, wanted: Option<&str>) -> String {
         message.push_str(&format!(
             "\nChecked in {python} ({}).",
             if packages.is_empty() {
-                "no MLX, PyTorch or vLLM installed".to_string()
+                "no MLX or PyTorch installed".to_string()
             } else {
                 packages
             }
@@ -59,9 +59,8 @@ fn no_recipe(options: &Value, wanted: Option<&str>) -> String {
     }
     message.push_str(
         "\nThe weights and the Python environment have to be installed first: `acemusic \
-         download` fetches the weights, and `acemusic setup` prepares the environment. With an \
-         AMD GPU on Windows, prepare the environment as docs/INSTALL.md describes and set \
-         ACEMUSIC_PYTHON to its interpreter instead of running setup.",
+         download` fetches the weights, and `acemusic setup` prepares the environment. Use the supplied Apple Silicon \
+         Python 3.13 runtime, or set ACEMUSIC_PYTHON to an existing compatible interpreter.",
     );
     message.push_str(
         "\nA service started earlier keeps answering with the code and environment it was \
@@ -89,22 +88,14 @@ fn missing_precision(options: &Value, device: &Value, bits: &str) -> String {
          Models folder: {models}",
         string(&device["backend"]),
     );
-    if device["lm"] == "vllm" {
-        // vLLM loads a checkpoint that was quantized beforehand; it does not quantize one.
+    if device["lm"] == "mlx" {
         let precision = if bits == "16" {
-            "bf16".to_string()
+            "bf16".to_owned()
         } else {
             format!("int{bits}")
         };
-        let folder = if bits == "16" {
-            "lm".to_string()
-        } else {
-            format!("lm-int{bits}")
-        };
         message.push_str(&format!(
-            "\nvLLM reads a checkpoint quantized beforehand, from {folder} in that folder. \
-             Fetch it with `acemusic download --precision {precision}`, then run the command \
-             again."
+            "\nFetch another MLX width with `acemusic download --precision {precision}`, then run the command again."
         ));
     }
     message.push_str("\nWithout --bits the benchmark measures the lowest installed precision.");
@@ -113,7 +104,7 @@ fn missing_precision(options: &Value, device: &Value, bits: &str) -> String {
 
 /// A service keeps the interpreter, and the code, it was started with.
 ///
-/// A checkout that has since gained a `.venv` — the ROCm instructions create one — would
+/// A checkout that has since gained a compatible Python environment would
 /// run its workers there, while the service started beforehand still probes its own. Naming
 /// the two interpreters turns "nothing matches" into the one action that fixes it.
 fn environment_note(reported: Option<&str>) -> Option<String> {
@@ -824,19 +815,19 @@ mod tests {
 
     #[test]
     fn a_precision_that_is_not_installed_names_the_folder_and_the_download() {
-        let options = json!({"models": "/home/me/.local/share/acemusic/models"});
-        let device = json!({"backend": "pytorch", "lm": "vllm", "bits": [16]});
+        let options = json!({"models": "/Users/me/Library/Application Support/M1-Music/models"});
+        let device = json!({"backend": "mlx", "lm": "mlx", "bits": [16]});
         let message = missing_precision(&options, &device, "4");
         assert!(
-            message.starts_with("No 4-bit language model is installed for the pytorch backend"),
+            message.starts_with("No 4-bit language model is installed for the mlx backend"),
             "{message}"
         );
         assert!(message.contains("(installed: 16)"), "{message}");
         assert!(
-            message.contains("/home/me/.local/share/acemusic/models"),
+            message.contains("/Users/me/Library/Application Support/M1-Music/models"),
             "{message}"
         );
-        assert!(message.contains("lm-int4"), "{message}");
+        assert!(message.contains("MLX width"), "{message}");
         assert!(
             message.contains("acemusic download --precision int4"),
             "{message}"
@@ -854,17 +845,17 @@ mod tests {
     #[test]
     fn a_catalog_with_no_recipe_names_each_reason() {
         let options = json!({"devices": [], "unavailable": {
-            "pytorch": "CUDA/ROCm torch is required for the PyTorch audio models",
+            "pytorch": "MPS or CPU torch is required for the PyTorch audio models",
             "cpp": "Missing /opt/cpp/ace-flash-lm"},
             "python": "/home/me/ace-music-v1-flash/.venv/bin/python",
-            "packages": {"torch": "2.14.0", "vllm": "0.34.0"}});
+            "packages": {"torch": "2.14.0", "mlx": "0.34.0"}});
         let message = no_recipe(&options, None);
         assert!(
             message.starts_with("No matching installed device and model recipe"),
             "{message}"
         );
         assert!(
-            message.contains("pytorch: CUDA/ROCm torch is required"),
+            message.contains("pytorch: MPS or CPU torch is required"),
             "{message}"
         );
         assert!(
@@ -876,7 +867,7 @@ mod tests {
             message.contains("/home/me/ace-music-v1-flash/.venv/bin/python"),
             "{message}"
         );
-        assert!(message.contains("torch 2.14.0, vllm 0.34.0"), "{message}");
+        assert!(message.contains("mlx 0.34.0, torch 2.14.0"), "{message}");
         assert!(message.contains("acemusic download"), "{message}");
         // A service from an earlier build would answer with its own environment.
         assert!(message.contains("acemusic service stop"), "{message}");
@@ -890,7 +881,7 @@ mod tests {
             None,
         );
         assert!(
-            empty.contains("/usr/bin/python3 (no MLX, PyTorch or vLLM installed)"),
+            empty.contains("/usr/bin/python3 (no MLX or PyTorch installed)"),
             "{empty}"
         );
     }

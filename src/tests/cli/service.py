@@ -887,6 +887,18 @@ class NativeService(unittest.TestCase):
 
         self.wait(gone)
 
+    def test_cover_upload_body_limit(self):
+        # The body is rejected before looking up or changing a library session.
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/sessions/unknown/cover",
+            data=b"x" * 16_000_001,
+            headers={"Content-Type": "image/png"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(error.exception.code, 400)
+        self.assertEqual(json.load(error.exception)["error"], "request too large")
+
     def test_errors_limits_static_and_invalid_metrics(self):
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.call("/api/sessions", dict(caption="test", batch=-1))

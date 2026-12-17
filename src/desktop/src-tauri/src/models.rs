@@ -110,7 +110,7 @@ fn wanted(request: &Request) -> Result<Wanted> {
         }
     };
     let plan = acemusic::plan::recommend(&acemusic::hardware::detect());
-    let runtime = plan.as_ref().map_or(Runtime::Vllm, |plan| plan.runtime);
+    let runtime = plan.as_ref().map_or(Runtime::Mlx, |plan| plan.runtime);
     let precision = request
         .precision
         .as_deref()

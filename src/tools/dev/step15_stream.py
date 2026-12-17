@@ -135,14 +135,7 @@ def run(args):
     with ExitStack() as stack, torch.inference_mode():
         if args.lm:
             command = [sys.executable, "-m", "src.tools.dev.step15_stream_lm", "--lm", str(args.lm)]
-            if args.backend == "vllm":
-                # Size the resident engine before starting the timed run. Only
-                # the audio worker uses --device, vLLM takes its visible GPU.
-                tokenizer = step15.load_tokenizer(args.lm)
-                meta = request["metadata"]
-                prompt = step15.prompt_ids(tokenizer, meta["caption"], request["lyrics"], meta)
-                command.extend(["--vllm-context", str(len(prompt) + total)])
-            elif args.device:
+            if args.device:
                 command.extend(["--device", args.device])
             worker = Worker(command, args.out / "lm.log", name="step15-lm")
             stack.callback(worker.close)
@@ -192,7 +185,7 @@ def main():
     source.add_argument("--codes", type=Path, help="Replay an existing ACE-Step codes JSON")
     source.add_argument("--request", type=Path, help="Generate live from metadata, lyrics and seed only")
     parser.add_argument("--lm", type=Path)
-    parser.add_argument("--backend", choices=("transformers", "vllm"), help="Live LM only. Defaults to Transformers")
+    parser.add_argument("--backend", choices=("transformers",), help="Live LM only. Defaults to Transformers")
     parser.add_argument("--audio", required=True, type=Path)
     parser.add_argument("--dit", choices=step15.DIT_RELEASES)
     parser.add_argument("--device")

@@ -115,9 +115,6 @@ def audio_path(root, dit):
 def load_audio(root, dit, device_name, *, vae="official"):
     root = audio_path(root, dit)
     params = recipe(root, dit)
-    from acemusic.host.accelerator import enable_gpu_compatibility
-
-    enable_gpu_compatibility()
     from acemusic.backend.pytorch.worker import select_device
 
     import torch

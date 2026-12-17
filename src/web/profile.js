@@ -8,9 +8,8 @@ const text = (key, values) => t("profile." + key, values);
 const GENRES = {Country:"country", Pop:"pop", Dance:"dance", Electronic:"electronic", Metal:"metal",
   "Hip Hop":"hip_hop", "Regional Music":"regional"};
 const number = (value) => Number.isFinite(value) ? value.toFixed(1) : "—";
-// The "pytorch" route is the vLLM language model with the PyTorch DiT and audio decoder;
-// naming it by the audio models alone reads as if the language model ran on PyTorch too.
-const runtime = (backend) => backend === "pytorch" ? "vLLM + PyTorch" : backend?.toUpperCase();
+// The PyTorch route uses Transformers for language inference on MPS or CPU.
+const runtime = (backend) => backend === "pytorch" ? "Transformers + PyTorch" : backend?.toUpperCase();
 const label = (row) => [row.model, runtime(row.backend), row.precision, text(row.mode), "AR ×" + row.concurrency,
   row.swaps ? text("swap") : ""].filter(Boolean).join(" · ");
 const stages = ["plan", "abc", "music"];

@@ -1690,7 +1690,7 @@ function generationModel(info) {
   return null;
 }
 
-const BACKEND_NAMES={audiocpp:"audio.cpp",vllm:"vLLM",mlx:"MLX",pytorch:"PyTorch",cpp:"C++",nanovllm:"nano-vLLM",transformers:"Transformers"};
+const BACKEND_NAMES={audiocpp:"audio.cpp",mlx:"MLX",pytorch:"PyTorch",cpp:"C++",transformers:"Transformers"};
 function showRunningModel(info) {
   const model=generationModel(info);
   const button=$("generation-model");
@@ -2569,9 +2569,8 @@ const showLaunchMode=()=>{
   if (!manual && launchPlan?.recommended) fillLaunch(recommendedChoices());
   $("launch-manual").disabled=!manual;
 };
-// The GPU the models run on, as the service picks it: the first whose vendor has a plan.
-// Windows lists an integrated adapter before the discrete one.
-const planningGpu=(gpus=[])=>gpus.find((gpu)=>["nvidia","apple","amd","musa"].includes(gpu.vendor))||gpus[0];
+// Apple Silicon is the only supported hardware planning target.
+const planningGpu=(gpus=[])=>gpus.find((gpu)=>gpu.vendor==="apple");
 const stepRecipe=()=>({
   step_lm:$("launch-step-lm").value,
   step_vae:$("launch-step-vae").value,
@@ -2771,10 +2770,6 @@ function runtimeFacts() {
     if (applied.audio_vram_gib) on.push(t("settings.runtime.audio_cap",{n:applied.audio_vram_gib}));
     add("settings.runtime.switches",on.length ? on.join(t("list.separator")) : t("settings.runtime.none"));
   }
-  const memory=[];
-  if (applied.gpu_memory_utilization) memory.push(t("settings.runtime.share",{percent:Math.round(applied.gpu_memory_utilization*100)}));
-  if (applied.kv_cache_memory_bytes) memory.push(t("settings.runtime.kv",{n:Math.round(applied.kv_cache_memory_bytes/2**20)}));
-  add("settings.runtime.vllm",memory.join(" · "));
   if (found.mode) {
     const chosen=found.mode==="off" ? "off" : found.applied ? found.mode : "unapplied";
     add("settings.runtime.config",[t(`settings.runtime.mode.${chosen}`),found.applied&&found.recommended?.tier].filter(Boolean).join(" · "));

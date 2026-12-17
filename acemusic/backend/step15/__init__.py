@@ -23,10 +23,8 @@ from .lm import (
     conditioning,
     load_lm,
     load_tokenizer,
-    load_vllm,
     prompt_ids,
     sample,
-    stream_vllm,
     validate,
 )
 
@@ -49,11 +47,9 @@ __all__ = [
     "load_audio",
     "load_lm",
     "load_tokenizer",
-    "load_vllm",
     "prompt_ids",
     "recipe",
     "sample",
     "sampling_params",
-    "stream_vllm",
     "validate",
 ]

@@ -7,7 +7,6 @@ import os
 import threading
 from pathlib import Path
 from time import perf_counter
-import warnings
 
 import numpy as np
 from safetensors import safe_open
@@ -16,12 +15,10 @@ from torch import nn
 from transformers import AutoTokenizer
 
 from ...lm.conditions import Condition, format_condition
-from ...host.accelerator import gpu_api, is_gpu_type
+from ...host.accelerator import release_cache
 from ...host.logging_setup import get_logger
 from ...timeline import WINDOW_FRAMES
-from . import compiled
 from . import encoder_quant
-from .compiled import Compiled
 from .dit_model import FlowText2Music
 from .dit_noise import seeded_noise
 from ...solver import DEFAULT_SAMPLER, evaluations
@@ -30,72 +27,6 @@ from .dit_tower import Tower, kernel_name, load_kernels
 from .residency import Resident
 
 log = get_logger("dit")
-
-
-def map_tensors(path):
-    """Map a safetensors file read-only and return zero-copy tensors.
-
-    On Windows, safetensors' PyTorch loader slices a ``torch.UntypedStorage``
-    file mapping, and reading such a slice of a file above 4 GiB is an access
-    violation (torch 2.14, safetensors 0.8). A read-only NumPy mapping has no
-    such limit and does not charge the whole file to the commit limit.
-
-    Each tensor has a mapping of its own, so freeing a tensor (once it has been
-    copied to the GPU, say) unmaps its pages. With one mapping for the whole file,
-    any tensor still alive (the host-side embedding tables) kept every page read
-    during loading in the process's working set.
-    """
-    with open(path, "rb") as file:
-        length = int.from_bytes(file.read(8), "little")
-        header = json.loads(file.read(length))
-    header.pop("__metadata__", None)
-    dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "I64": torch.int64}
-    tensors = {}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)  # the mapping is read-only by design
-        for name, entry in header.items():
-            begin, end = (8 + length + offset for offset in entry["data_offsets"])
-            dtype = dtypes[entry["dtype"]]
-            if end == begin:
-                # A zero-length mapping would map the whole file on Windows.
-                tensors[name] = torch.empty(entry["shape"], dtype=dtype)
-                continue
-            data = np.memmap(path, dtype=np.uint8, mode="r", offset=begin, shape=(end - begin,))
-            tensors[name] = torch.from_numpy(data).view(dtype).reshape(entry["shape"])
-    return tensors
-
-
-def shared_memory(device):
-    """Whether the GPU's memory is system RAM (an integrated Intel GPU).
-
-    There a host copy of a weight is a second copy in the same RAM, not a saving: nothing
-    is parked in host memory, and the text encoders, which run once per song, wait in
-    their read-only file mapping between songs.
-    """
-    device = torch.device(device)
-    if device.type != "xpu":
-        return False
-    return bool(getattr(torch.xpu.get_device_properties(device), "is_integrated_gpu", False))
-
-
-def release_pages(tensors):
-    """Windows: take the pages of file-mapped host tensors out of this process's working set.
-
-    They stay in the system file cache, which Windows counts as cached rather than in use
-    and hands to whoever needs it; the next read finds them there or on disk. VirtualUnlock
-    on pages that were never locked does exactly this (and reports ERROR_NOT_LOCKED).
-    Only for tensors backed by a file mapping: private pages would go to the page file.
-    """
-    if os.name != "nt":
-        return
-    import ctypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.VirtualUnlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    kernel32.VirtualUnlock.restype = ctypes.c_int
-    for tensor in tensors:
-        if tensor.device.type == "cpu" and tensor.numel():
-            kernel32.VirtualUnlock(tensor.data_ptr(), tensor.numel() * tensor.element_size())
 
 
 class AceMusicFlashDiT:
@@ -110,28 +41,18 @@ class AceMusicFlashDiT:
         self.settings = config["sampler"]
         self.patch = 1
         self.tokenizer = AutoTokenizer.from_pretrained(assets / "tokenizer", local_files_only=True)
-        # ACEMUSIC_LOW_VRAM=1: the two text encoders (2.8 GiB) run once per song, so they
-        # wait in host memory and visit the GPU only while a new condition is encoded, and
-        # the DiT and decoder take turns on the card.
-        # ACEMUSIC_PARK_ENCODERS=1 parks only the two one-shot BF16 text encoders in their
-        # file mapping while keeping the DiT backbone and audio decoder resident on the GPU
-        # (freeing 1.89 GiB of VRAM without quantizing the encoders).
-        # An integrated GPU always parks the encoders that way, in their file mapping, and
-        # never moves the DiT out of device memory (shared_memory).
-        self.shared = shared_memory(self.device)
-        gpu = is_gpu_type(self.device.type) or self.device.type == "xpu"
-        self.low_vram = self.shared or (gpu and os.environ.get("ACEMUSIC_LOW_VRAM") == "1")
-        self.park_encoders = self.low_vram or (gpu and os.environ.get("ACEMUSIC_PARK_ENCODERS") == "1")
+        # Preserve full precision on MPS/CPU. Encoder parking is opt-in since it
+        # trades a second unified-memory copy against short-lived activations.
+        self.shared = self.device.type == "mps"
+        self.low_vram = os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
+        self.park_encoders = self.low_vram or os.environ.get("ACEMUSIC_PARK_ENCODERS") == "1"
         kernels = load_kernels(self.device)
         self.gdn_backend = kernel_name(kernels[1])
         self.conv_backend = kernel_name(kernels[0]) if kernels[0] is not None else None
         self.text_cache = {"prompt": OrderedDict(), "lyric": OrderedDict()}
 
-        if os.name == "nt":
-            tensors = map_tensors(assets / "weights.safetensors")
-        else:
-            with safe_open(str(assets / "weights.safetensors"), framework="pt", device="cpu") as archive:
-                tensors = {key: archive.get_tensor(key) for key in archive.keys()}
+        with safe_open(str(assets / "weights.safetensors"), framework="pt", device="cpu") as archive:
+            tensors = {key: archive.get_tensor(key) for key in archive.keys()}
 
         def load_tower(prefix, norm, spec, *, bidirectional, host=False):
             # host=True keeps the weights where `tensors` has them (on Windows, the file mapping).
@@ -153,7 +74,7 @@ class AceMusicFlashDiT:
         # Every Linear of both encoders is stored at 4 bits by default (all of them; 8 bits
         # keeps ``mlp.down_proj`` wide), the token tables never quantized and always on the
         # host (encoder_quant.py).
-        encoder_bits = encoder_quant.requested_bits() if encoder_quant.available() else 0
+        encoder_bits = encoder_quant.requested_bits() if self.device.type == "cpu" and encoder_quant.available() else 0
         for name, prefix in (("prompt", "prompt_encoder"), ("lyric", "lyrics_encoder")):
             # Low-VRAM mode: the encoders (2.8 GiB) run once per song. Their host copy is the
             # read-only file mapping itself, so they take no anonymous RAM. On this 16 GB
@@ -195,10 +116,7 @@ class AceMusicFlashDiT:
         model.load_state_dict(state, strict=True, assign=True)
         model.transformer = backbone
         self.model = model.to(self.device).eval().requires_grad_(False)
-        # TorchInductor only with ACEMUSIC_COMPILE=1 (compiled.py): the audio decoder
-        # compiles by default, but prompt, lyrics and window lengths differ from song to
-        # song, so here each new sequence length would cost a compile of its own.
-        self.forward = Compiled(self.model, "DiT", dynamic=True) if compiled.enabled(self.device) else self.model
+        self.forward = self.model
 
     def _park(self, name, device):
         """Move one text encoder between the GPU and host memory (low-VRAM mode)."""
@@ -209,11 +127,7 @@ class AceMusicFlashDiT:
             for module in self.encoders[name]:
                 module.to(device)
         if device == "cpu":
-            if is_gpu_type(self.device.type) or self.device.type == "xpu":
-                gpu_api(self.device.type).empty_cache()
-            if self.shared:
-                hosts = [host for _, _, host, _ in resident.slots] if resident is not None else []
-                release_pages(hosts + [self.encoders[name][0].weight])
+            release_cache(self.device)
 
     def prefetch_condition(self):
         """Start paging the parked encoder towers in from their file mapping (low-VRAM mode).
@@ -235,23 +149,6 @@ class AceMusicFlashDiT:
             return {"prefetch": "running"}
 
         def read_pages():
-            if os.name == "nt":
-                # One prefetch request lets Windows issue large reads; touching then waits.
-                import ctypes
-
-                class Range(ctypes.Structure):
-                    _fields_ = [("address", ctypes.c_void_p), ("size", ctypes.c_size_t)]
-
-                entries = (Range * len(ranges))(*ranges)
-                kernel32 = ctypes.WinDLL("kernel32")
-                kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-                kernel32.PrefetchVirtualMemory.argtypes = [
-                    ctypes.c_void_p,
-                    ctypes.c_size_t,
-                    ctypes.c_void_p,
-                    ctypes.c_ulong,
-                ]
-                kernel32.PrefetchVirtualMemory(kernel32.GetCurrentProcess(), len(ranges), entries, 0)
             for resident in self._residents.values():
                 for _, _, host, _ in resident.slots:
                     if host.device.type == "cpu":
@@ -263,11 +160,7 @@ class AceMusicFlashDiT:
         return {"prefetch": True, "bytes": sum(size for _, size in ranges)}
 
     def _sync(self):
-        if is_gpu_type(self.device.type):
-            torch.cuda.synchronize(self.device)
-        elif self.device.type == "xpu":
-            torch.xpu.synchronize(self.device)
-        elif self.device.type == "mps":
+        if self.device.type == "mps":
             torch.mps.synchronize()
 
     def _conditions(self, request):

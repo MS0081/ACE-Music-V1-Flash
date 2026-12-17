@@ -107,9 +107,6 @@ class Step10Pipeline(WholeSong):
     backend = "pytorch"
 
     def __init__(self, args):
-        from ...host.accelerator import enable_gpu_compatibility
-
-        enable_gpu_compatibility()
         import torch
         from diffusers import AutoencoderDC
         from tokenizers import Tokenizer
@@ -120,8 +117,6 @@ class Step10Pipeline(WholeSong):
 
         self.device = str(select_device(args.audio_device))
         self.dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
-        if self.device.startswith("cuda") and not torch.cuda.is_bf16_supported():
-            self.dtype = torch.float16
         root = args.models / "step10"
         self.text = AutoTokenizer.from_pretrained(root / "umt5-base", local_files_only=True)
         self.lyrics = Tokenizer.from_file(str(Path(__file__).with_name("vocab.json")))

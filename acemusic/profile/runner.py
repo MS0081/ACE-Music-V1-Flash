@@ -16,7 +16,7 @@ from ..audio_output import committed_pcm, write_audio
 from ..backend import worker_commands
 from ..options import validate_options
 from ..pipeline import Pipeline
-from .device import SCHEME_LABEL, Unavailable, configuration, detect, language_model_for, routes, vllm_row_weights
+from .device import Unavailable, configuration, detect, language_model_for, routes
 from .memory import MemoryProbe, Sampler
 from .metrics import Sample, failure, recommendations, summarize
 
@@ -80,19 +80,11 @@ def load_suite(path=SUITE):
 
 
 def precision_label(backend, bits, device=None, models=None):
-    """What a row's ``bits`` mean here: GGUF formats when llama.cpp samples the tokens.
-
-    A vLLM row loads whichever compressed-tensors scheme it finds, so its label names that
-    scheme: an 8-bit row on a card with FP8 kernels but no INT8 export is FP8, not INT8.
-    """
+    """Name only the actual Mac weight format."""
     if backend == "configured":
         return "configured"
-    if device is not None and language_model_for(backend, device) == "cpp":
+    if language_model_for(backend, device) == "cpp":
         return {4: "Q4_K_M", 8: "Q8_0", 16: "F16"}[bits]
-    if backend == "pytorch" and models is not None and device is not None:
-        found = vllm_row_weights(models, None, bits, device["gpu"].get("runtime"))
-        if found is not None:
-            return SCHEME_LABEL[found[1]]
     return {4: "INT4", 8: "INT8", 16: "BF16"}[bits]
 
 
@@ -100,7 +92,7 @@ def matrix(backends, device=None, models=None):
     rows = []
     for backend in backends:
         # Arbitrary custom worker commands describe just one installed configuration.
-        for bits in (None,) if backend == "configured" else (4, 8, 16):
+        for bits in (None,) if backend == "configured" else (16,) if backend == "pytorch" else (4, 8, 16):
             precision = precision_label(backend, bits, device, models)
             for mode in ("stream", "whole"):
                 for concurrency in LEVELS:
@@ -230,14 +222,7 @@ class Benchmark:
         if selection:
             self.args.backend = selection["backend"]
             if selection["selector"] is not None:
-                # This is the isolated measurement process; workers inherit its adapter mask.
-                # Each runtime spells the mask its own way; MUSA cards read MUSA_VISIBLE_DEVICES.
-                key = {"rocm": "HIP_VISIBLE_DEVICES", "musa": "MUSA_VISIBLE_DEVICES"}.get(
-                    selection["runtime"], "CUDA_VISIBLE_DEVICES"
-                )
-                os.environ[key] = selection["selector"]
-                if key == "HIP_VISIBLE_DEVICES":
-                    os.environ.pop("ROCR_VISIBLE_DEVICES", None)
+                raise ValueError("M1-Music does not support discrete GPU selectors")
             if selection["samples"] != [s["id"] for s in self.suite["samples"]]:
                 self.suite = load_suite(SUITE.with_name("suite-v2.json"))
                 cases = [s for s in self.suite["samples"] if s["id"] in selection["samples"]]

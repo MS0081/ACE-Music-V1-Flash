@@ -135,10 +135,7 @@ test('messages with variable parts are translated with their values', () => {
   assert.equal(launcher.localize('Could not check the local music service: Connection reset', 'zh'),
     '无法检查本地音乐服务：Connection reset');
   assert.equal(launcher.localize('Using uv: /tmp/uv', 'ja'), 'uv を使用: /tmp/uv');
-  assert.match(launcher.localize('Automatic setup installs the NVIDIA CUDA environment, but no GPU was found: ' +
-    'nvidia-smi did not answer and no AMD card is in /sys/class/drm. With an AMD GPU the language model runs on ' +
-    'the captured-graph runtime (--lm-backend nanovllm) and the audio models on the ROCm build of PyTorch: set ' +
-    'ACEMUSIC_PYTHON to the interpreter that has PyTorch, then pass --lm-backend nanovllm. Other devices use the ' +
-    'C++ backend from a source checkout.', 'ko'), /GPU를 찾지 못했습니다: nvidia-smi가 응답하지 않았고/);
+  assert.equal(launcher.localize('M1-Music supports macOS on Apple Silicon only', 'ko'),
+    'M1-Music은 Apple Silicon 기반 macOS만 지원합니다.');
   assert.equal(launcher.localize('uv: exit status 2', 'ru'), 'uv: exit status 2');
 });

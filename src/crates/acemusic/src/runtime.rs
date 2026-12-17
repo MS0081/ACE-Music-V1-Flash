@@ -175,7 +175,6 @@ pub enum Profile {
     Yue2,
     Step10,
     Step15,
-    Step15Vllm,
 }
 
 /// Resolve directory aliases, but preserve the venv identity at the last symlink.
@@ -249,7 +248,6 @@ impl Profile {
             Self::Yue2 => "yue2",
             Self::Step10 => "step10",
             Self::Step15 => "step15",
-            Self::Step15Vllm => "step15-vllm",
         }
     }
 
@@ -258,24 +256,8 @@ impl Profile {
         if matches!(self, Self::Flash | Self::Mlx) {
             return root.to_owned();
         }
-        static PLATFORM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            let os = env::consts::OS;
-            let arch = env::consts::ARCH;
-            let rocm = os == "linux"
-                && rocm_setup(os, crate::hardware::detect().gpu().map(|gpu| gpu.vendor));
-            let build = if rocm {
-                "rocm"
-            } else if os == "macos" {
-                "metal"
-            } else {
-                "cuda"
-            };
-            let version = if rocm { ROCM_PYTHON } else { MANAGED_PYTHON };
-            format!("{os}-{arch}-{build}-py{version}")
-        });
-        root.join("profiles")
-            .join(PLATFORM.as_str())
-            .join(self.name())
+        let platform = format!("macos-aarch64-metal-py{MANAGED_PYTHON}");
+        root.join("profiles").join(platform).join(self.name())
     }
 
     fn managed(self) -> Option<PathBuf> {
@@ -283,14 +265,7 @@ impl Profile {
     }
 
     fn managed_at(self, root: &Path) -> Option<PathBuf> {
-        let own = ready_at(&self.base(root));
-        if self == Self::Step15 && own.is_none() {
-            // The vLLM profile also installs the full step15 extra. Reuse its
-            // interpreter for Transformers without changing the LM backend.
-            // Keep installs and repairs in the requested profile's own directory.
-            return ready_at(&Self::Step15Vllm.base(root));
-        }
-        own
+        ready_at(&self.base(root))
     }
 
     /// Only consider an explicitly selected interpreter or a verified installation.
@@ -318,7 +293,6 @@ impl Profile {
             Self::Yue2 => &["yue2"],
             Self::Step10 => &["step15", "step10"],
             Self::Step15 => &["step15"],
-            Self::Step15Vllm => &["step15", "vllm"],
             // Flash uses the platform defaults resolved during installation.
             Self::Flash => &[],
             Self::AudioCpp => &["audiocpp"],
@@ -432,7 +406,6 @@ impl Launch {
             }
         });
         let profile = match model {
-            crate::addons::STEP_MODEL if options["lm-backend"] == "vllm" => Profile::Step15Vllm,
             crate::addons::STEP_MODEL => Profile::Step15,
             "yue2" => Profile::Yue2,
             crate::addons::STEP10_MODEL => Profile::Step10,
@@ -445,28 +418,10 @@ impl Launch {
                     || options["lm-backend"].as_str().is_some_and(|v| v != "mlx")));
         let executor = if force_torch {
             profile
-        } else if profile == Profile::Step15
-            && options["lm-backend"].is_null()
-            && options["staged"].is_null()
-            && saved["mode"] != "off"
-            && env::var("ACEMUSIC_AUTO_CONFIG").as_deref() != Ok("0")
-            && Self::automatic_vllm()
-        {
-            Profile::Step15Vllm
         } else {
             profile.preferred()
         };
         Self { executor }
-    }
-
-    fn automatic_vllm() -> bool {
-        // Keep explicit device choices and low-memory staging independent of vLLM.
-        cfg!(target_os = "linux")
-            && crate::hardware::detect().gpu().is_some_and(|gpu| {
-                gpu.vendor == "nvidia"
-                    && gpu.free_bytes.unwrap_or(gpu.total_bytes) >= 24 * 1024_u64.pow(3)
-            })
-            && Profile::Step15Vllm.available()
     }
 
     pub fn prepare(&self, progress: impl FnMut(&str)) -> Result<()> {
@@ -707,145 +662,11 @@ pub(crate) fn find_uv(root: &Path, progress: &mut impl FnMut(&str)) -> Result<Pa
 fn extras(os: &str, arch: &str) -> Result<Vec<&'static str>> {
     match (os, arch) {
         ("macos", "aarch64") => Ok(vec!["mlx"]),
-        ("windows", "x86_64") => Ok(vec!["vllm"]),
-        ("linux", "x86_64") => Ok(vec!["pytorch", "vllm"]),
-        _ => bail!(
-            "Automatic setup supports Apple silicon and Windows/Linux x64 with NVIDIA GPUs. For another backend, prepare its environment and set ACEMUSIC_PYTHON."
-        ),
+        _ => bail!("M1-Music supports macOS on Apple Silicon only"),
     }
 }
 
-/// The interpreter the managed environment is created with.
-///
-/// The Windows and Linux dependency set is the CUDA one, whose Windows vLLM wheel is CPython
-/// 3.13 x64 only; that is also the platform limit `pyproject.toml` declares for Windows.
 const MANAGED_PYTHON: &str = "3.13";
-
-/// The ROCm build of vLLM that setup installs for an AMD GPU on Linux, and its wheel index.
-///
-/// This is the build docs/INSTALL.md names for the manual route. It brings its own ROCm
-/// PyTorch and AITER, so neither the CUDA packages of `uv.lock` nor a system ROCm is needed.
-const ROCM_VLLM: &str = "vllm==0.34.0rc1.dev1108+gf8b29fab4.rocm100";
-const ROCM_VLLM_INDEX: &str =
-    "https://wheels.vllm.ai/rocm/f8b29fab414884206460fe63b983ca34fc6e3e9b/rocm100/";
-/// The ROCm vLLM wheel is built for CPython 3.14 only.
-const ROCM_PYTHON: &str = "3.14";
-
-/// Where to turn when the automatic ROCm installation fails: the same environment by hand.
-const MANUAL_ROCM: &str = "Installing the ROCm environment failed. Run setup again to retry, or \
-     prepare the environment by hand as the AMD GPU section of docs/INSTALL.md shows and point \
-     ACEMUSIC_PYTHON at its interpreter; the program then uses it and skips setup";
-
-/// Whether setup prepares the ROCm environment instead of the locked CUDA one.
-fn rocm_setup(os: &str, vendor: Option<&str>) -> bool {
-    os == "linux" && vendor == Some("amd")
-}
-
-/// What an AMD GPU means for automatic setup on Windows.
-///
-/// On Linux an AMD GPU gets the ROCm vLLM environment (`rocm_setup`). On Windows there is no
-/// vLLM build at all, so the language model runs on the captured-graph runtime
-/// (`--lm-backend nanovllm`) with the ROCm build of PyTorch, whose Windows wheels are CPython
-/// 3.14 x64 — outside the locked Windows resolution. That combination cannot be prepared by
-/// `uv sync --frozen`, so setup stops before downloading several GB and names the manual
-/// steps instead of reporting an environment that cannot start the card.
-fn refuse_cuda_for_amd(os: &str, vendor: Option<&str>) -> Result<()> {
-    if vendor != Some("amd") {
-        return Ok(());
-    }
-    if os == "windows" {
-        bail!(
-            "Automatic setup installs the NVIDIA CUDA environment, but this computer's GPU is an AMD \
-             Radeon. On Windows the language model runs on the captured-graph runtime \
-             (--lm-backend nanovllm) and the DiT and decoder on PyTorch, both from the ROCm build of \
-             PyTorch (torch 2.14.0+rocm10.1.0, CPython 3.14 x64), which the locked Windows \
-             resolution does not carry. Prepare that environment, then point ACEMUSIC_PYTHON at its \
-             interpreter; see the AMD GPU sections of docs/INSTALL.md."
-        );
-    }
-    Ok(())
-}
-
-/// The C compiler Triton will use, chosen the way Triton chooses it: `CC`, else gcc, else clang.
-fn c_compiler() -> Option<PathBuf> {
-    if let Some(cc) = env::var_os("CC").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(cc));
-    }
-    let paths: Vec<PathBuf> = env::var_os("PATH")
-        .map(|paths| env::split_paths(&paths).collect())
-        .unwrap_or_default();
-    ["gcc", "clang"].iter().find_map(|name| {
-        paths
-            .iter()
-            .map(|directory| directory.join(name))
-            .find(|candidate| candidate.is_file())
-    })
-}
-
-/// Stop before downloading anything when Triton could not build its kernels on this machine.
-///
-/// The language model's Linux kernels are Triton kernels (vLLM's), and
-/// Triton compiles a small C launcher with the system C compiler the first time a kernel runs.
-/// A desktop Linux install often has neither a compiler nor the C library headers, and the
-/// service then fails only after several GB were downloaded and the models were loading. The
-/// check compiles `#include <stdlib.h>` the way that launcher needs to.
-fn require_c_compiler() -> Result<()> {
-    const INSTALL: &str = "Install one, then run setup again: `sudo apt install gcc` on Ubuntu \
-         and Debian, `sudo dnf install gcc` on Fedora, `sudo pacman -S gcc` on Arch.";
-    let Some(compiler) = c_compiler() else {
-        bail!(
-            "No C compiler was found. The language model's kernels are built with Triton, which \
-             compiles a small C program with gcc or clang the first time it runs. {INSTALL}"
-        );
-    };
-    let mut probe = Command::new(&compiler);
-    quiet_console(&mut probe);
-    let child = probe
-        .args(["-fsyntax-only", "-x", "c", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
-    let output = child.and_then(|mut child| {
-        use std::io::Write;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(b"#include <stdlib.h>\nint main(void) { return 0; }\n")?;
-        }
-        child.wait_with_output()
-    });
-    match output {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => bail!(
-            "{} cannot compile a C program here: {}. The language model's kernels are built with \
-             Triton, which needs a C compiler and the C library headers. {INSTALL}",
-            compiler.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(error) => bail!(
-            "{} could not be started ({error}). The language model's kernels are built with \
-             Triton, which needs a C compiler. {INSTALL}",
-            compiler.display()
-        ),
-    }
-}
-
-/// What a Moore Threads GPU means for automatic setup.
-///
-/// Automatic setup installs the locked NVIDIA CUDA environment, which no MUSA card can use.
-/// The MUSA build of PyTorch, vLLM and MATE is published on Moore Threads' own wheel index and
-/// does not follow this project's lock, so setup stops before downloading several GB and names
-/// the document that has the manual steps.
-fn refuse_musa(name: Option<&str>) -> Result<()> {
-    let Some(name) = name else {
-        return Ok(());
-    };
-    bail!(
-        "Automatic setup installs the NVIDIA CUDA environment, but this computer's GPU is a \
-         Moore Threads card ({name}). Its PyTorch, vLLM and MATE packages come from Moore \
-         Threads' own wheel index, which this installer does not use. Prepare that environment \
-         with pip, then point ACEMUSIC_PYTHON at its interpreter; the steps are in docs/MUSA.md."
-    );
-}
 
 /// Explicit base setup stays independent of all downloaded model directories.
 pub fn ensure(progress: impl FnMut(&str)) -> Result<PathBuf> {
@@ -857,9 +678,6 @@ pub fn ensure(progress: impl FnMut(&str)) -> Result<PathBuf> {
 
 /// An installed M1 app fails closed: it never fetches or falls back to an external Python.
 fn prepare_bundled(profile: Profile, mut progress: impl FnMut(&str)) -> Result<PathBuf> {
-    if profile == Profile::Step15Vllm {
-        bail!("vLLM is not supported by the embedded Apple Silicon runtime");
-    }
     let python = crate::m1_paths::bundled_python()
         .filter(|p| p.is_file())
         .context("Missing embedded M1-Music Python 3.13 runtime; reinstall the complete app")?;
@@ -886,43 +704,11 @@ fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<Pa
     let root = root();
     let base = profile.base(&root);
     let platform = extras(env::consts::OS, env::consts::ARCH)?;
-    let hardware = crate::hardware::detect();
-    let vendor = hardware.gpu().map(|gpu| gpu.vendor);
-    // audio.cpp owns GPU dependencies. Its Python extra supplies speech dictionaries.
-    if profile != Profile::AudioCpp {
-        refuse_musa(hardware.musa().map(|gpu| gpu.name.as_str()))?;
-        refuse_cuda_for_amd(env::consts::OS, vendor)?;
-    }
-    let rocm = profile != Profile::AudioCpp && rocm_setup(env::consts::OS, vendor);
-    if profile == Profile::Step15Vllm && cfg!(target_os = "macos") {
-        bail!("ACE-Step vLLM requires a supported GPU. Use Transformers on Apple silicon.");
-    }
     let extras = if profile == Profile::Flash {
         platform
     } else {
         profile.extras().to_vec()
     };
-    // The Windows and Linux environment is the CUDA one: several GB that only an NVIDIA
-    // GPU can use. Check before downloading it on an AMD or GPU-less machine.
-    if profile != Profile::AudioCpp && !cfg!(target_os = "macos") && hardware.gpus.is_empty() {
-        let looked = if cfg!(windows) {
-            "nvidia-smi did not answer and no AMD adapter is among the display adapters"
-        } else {
-            "nvidia-smi did not answer and no AMD card is in /sys/class/drm"
-        };
-        bail!(
-            "Automatic setup installs the NVIDIA CUDA environment, but no GPU was found: {looked}. \
-             With an AMD GPU the language model runs on the captured-graph runtime \
-             (--lm-backend nanovllm) and the audio models on the ROCm build of PyTorch: set \
-             ACEMUSIC_PYTHON to the interpreter that has PyTorch, then pass --lm-backend \
-             nanovllm. Other devices use the C++ backend from a source checkout."
-        );
-    }
-    // Only the ROCm route is checked: it is the one verified to stop without a compiler, and
-    // the NVIDIA and macOS setups stay as they were.
-    if rocm {
-        require_c_compiler()?;
-    }
     fs::create_dir_all(&root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -977,35 +763,7 @@ fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<Pa
     let project = directory.join("project");
     fs::create_dir_all(&project)?;
     tar::Archive::new(GzDecoder::new(ARCHIVE)).unpack(&project)?;
-    let python_version = if rocm { ROCM_PYTHON } else { MANAGED_PYTHON };
-    if rocm {
-        // The ROCm route of docs/INSTALL.md: an interpreter of the wheel's Python version,
-        // the ROCm vLLM build (with its ROCm PyTorch), then the locked packages without
-        // removing those two.
-        progress(&format!(
-            "Preparing Python {ROCM_PYTHON} and the ROCm build of vLLM for the AMD GPU…"
-        ));
-        let mut venv = Command::new(&uv);
-        isolate(&mut venv);
-        managed_python(&mut venv);
-        venv.args([
-            "venv",
-            "--clear",
-            "--python",
-            ROCM_PYTHON,
-            "--managed-python",
-        ])
-        .arg(&venv_path)
-        .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
-        .env("UV_PYTHON_DOWNLOADS", "automatic");
-        run(&mut venv, &mut progress)?;
-        let mut vllm = Command::new(&uv);
-        isolate(&mut vllm);
-        vllm.args(["pip", "install", "--python"])
-            .arg(interpreter(&venv_path))
-            .args([ROCM_VLLM, "--extra-index-url", ROCM_VLLM_INDEX]);
-        run(&mut vllm, &mut progress).context(MANUAL_ROCM)?;
-    }
+    let python_version = MANAGED_PYTHON;
     progress(&format!(
         "Preparing Python {python_version} and the inference dependencies…"
     ));
@@ -1026,10 +784,6 @@ fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<Pa
         .env("UV_PROJECT_ENVIRONMENT", &venv_path)
         .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
         .env("UV_PYTHON_DOWNLOADS", "automatic");
-    if rocm {
-        // Keep the ROCm vLLM and PyTorch installed above.
-        sync.arg("--inexact");
-    }
     // Published clients install exactly the dependency set tested with their sources: the
     // packages and the URLs uv.lock names. --frozen takes them as they are. --locked would
     // first resolve again with the user's own uv configuration, and a PyPI mirror set as
@@ -1037,23 +791,9 @@ fn ensure_profile(profile: Profile, mut progress: impl FnMut(&str)) -> Result<Pa
     // it, because the lock names pypi.org. CI checks that uv.lock matches pyproject.toml.
     sync.arg("--frozen");
     for extra in &extras {
-        // ROCm provides its own vLLM and Torch wheels. Never resolve the CUDA
-        // Torch dependency from a standard extra over an AMD installation.
-        let name = match (rocm, *extra) {
-            (true, "yue2") => "yue2-rocm",
-            (true, "step10") => "step10",
-            (true, "step15") => "step15-rocm",
-            (true, _) => continue,
-            (false, name) => name,
-        };
-        sync.args(["--extra", name]);
+        sync.args(["--extra", *extra]);
     }
-    let synced = run(&mut sync, &mut progress);
-    if rocm {
-        synced.context(MANUAL_ROCM)?;
-    } else {
-        synced?;
-    }
+    run(&mut sync, &mut progress)?;
     let python = interpreter(&venv_path);
     validate_python(&python, &directory, &extras)?;
     progress("Python environment verified.");
@@ -1081,11 +821,8 @@ fn backend_check(extras: &[&str]) -> String {
     if extras.contains(&"mlx") {
         packages.extend(["mlx", "mlx_lm", "mlx_dspark", "pypinyin", "tiktoken"]);
     }
-    if extras.contains(&"pytorch") || extras.contains(&"vllm") {
+    if extras.contains(&"pytorch") {
         packages.push("torch");
-    }
-    if extras.contains(&"vllm") {
-        packages.push("vllm");
     }
     if extras.contains(&"step15") {
         packages.extend(["torch", "diffusers"]);
@@ -1228,61 +965,16 @@ mod tests {
     }
 
     #[test]
-    fn platform_dependencies_preserve_existing_backend_choices() {
+    fn platform_dependencies_are_apple_silicon_only() {
         assert_eq!(extras("macos", "aarch64").unwrap(), ["mlx"]);
-        assert_eq!(extras("windows", "x86_64").unwrap(), ["vllm"]);
-        assert_eq!(extras("linux", "x86_64").unwrap(), ["pytorch", "vllm"]);
-        assert!(extras("macos", "x86_64").is_err());
-    }
-
-    #[test]
-    fn an_amd_gpu_gets_rocm_on_linux_and_stops_on_windows() {
-        // The locked Windows resolution has no ROCm PyTorch, so setup must say so before
-        // downloading there, naming the runtime that does work. On Linux setup installs the
-        // ROCm build of vLLM instead of the CUDA environment.
-        let windows = refuse_cuda_for_amd("windows", Some("amd"))
-            .unwrap_err()
-            .to_string();
-        assert!(windows.contains("--lm-backend nanovllm"), "{windows}");
-        assert!(windows.contains("ACEMUSIC_PYTHON"), "{windows}");
-        assert!(refuse_cuda_for_amd("linux", Some("amd")).is_ok());
-        assert!(rocm_setup("linux", Some("amd")));
-        assert!(!rocm_setup("windows", Some("amd")));
-        // NVIDIA, Apple silicon and an unknown vendor keep the locked environment.
-        for vendor in [Some("nvidia"), Some("apple"), Some("intel"), None] {
-            assert!(refuse_cuda_for_amd("windows", vendor).is_ok());
-            assert!(refuse_cuda_for_amd("linux", vendor).is_ok());
-            assert!(!rocm_setup("linux", vendor));
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "x86_64"),
+        ] {
+            assert!(extras(os, arch).is_err());
         }
-    }
-
-    #[test]
-    fn the_rocm_vllm_build_is_the_one_install_md_names() {
-        // Setup and the manual route must install the same build; the doc is what users read.
-        let install = include_str!("../../../../docs/INSTALL.md");
-        let version = ROCM_VLLM.strip_prefix("vllm==").unwrap();
-        assert!(install.contains(version), "{version}");
-        assert!(install.contains(ROCM_VLLM_INDEX), "{ROCM_VLLM_INDEX}");
-        assert!(install.contains(&format!("--python {ROCM_PYTHON}")));
-    }
-
-    #[test]
-    fn a_musa_gpu_refuses_the_cuda_environment() {
-        // The MUSA wheels come from Moore Threads' own index and do not follow this project's
-        // lock, so setup must stop before downloading the CUDA environment and name the
-        // document with the manual steps.
-        let message = refuse_musa(Some("MTT S5000")).unwrap_err().to_string();
-        assert!(message.contains("MTT S5000"), "{message}");
-        assert!(message.contains("ACEMUSIC_PYTHON"), "{message}");
-        assert!(message.contains("docs/MUSA.md"), "{message}");
-        // Every other machine keeps the automatic setup.
-        assert!(refuse_musa(None).is_ok());
-    }
-
-    #[test]
-    fn the_managed_interpreter_matches_the_locked_windows_resolution() {
-        // `[tool.uv] environments` in pyproject.toml limits the Windows resolution to 3.13; a
-        // different value here would leave `uv sync --frozen` no Windows packages to install.
         assert_eq!(MANAGED_PYTHON, "3.13");
     }
 
@@ -1297,7 +989,6 @@ mod tests {
             ),
             (json!({"model":"ace-step-1.0"}), Profile::Step10.preferred()),
             (json!({"model":"yue2", "audio-device":"cpu"}), Profile::Yue2),
-            (json!({"lm-backend":"vllm"}), Profile::Step15Vllm),
             (json!({"model":"flash"}), Profile::Flash),
             (json!({"commands":"custom"}), Profile::Flash),
             (json!({"model":"yue2"}), Profile::Yue2.preferred()),
@@ -1323,24 +1014,20 @@ mod tests {
     }
 
     #[test]
-    fn step15_reuses_only_a_verified_vllm_environment_and_prefers_its_own() {
+    fn step15_does_not_reuse_a_retired_profile() {
         let root = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let prepare = |profile: Profile, revision: &str| {
-            let base = profile.base(&root);
-            let python = interpreter(&environment(&base));
-            fs::create_dir_all(python.parent().unwrap()).unwrap();
-            fs::write(&python, b"fixture").unwrap();
-            fs::write(base.join(REVISION).join("ready"), revision).unwrap();
-            python
-        };
-        prepare(Profile::Step15Vllm, "outdated");
+        let retired = Profile::Step15.base(&root).with_file_name("step15-vllm");
+        let old_python = interpreter(&environment(&retired));
+        fs::create_dir_all(old_python.parent().unwrap()).unwrap();
+        fs::write(&old_python, b"fixture").unwrap();
+        fs::write(retired.join(REVISION).join("ready"), REVISION).unwrap();
         assert_eq!(Profile::Step15.managed_at(&root), None);
-        let vllm = prepare(Profile::Step15Vllm, REVISION);
-        assert_eq!(Profile::Step15.managed_at(&root).as_ref(), Some(&vllm));
-        assert_eq!(Profile::Yue2.managed_at(&root), None);
-        let step = prepare(Profile::Step15, REVISION);
-        assert_eq!(Profile::Step15.managed_at(&root), Some(step));
-        assert_eq!(Profile::Step15Vllm.managed_at(&root), Some(vllm));
+        let base = Profile::Step15.base(&root);
+        let python = interpreter(&environment(&base));
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, b"fixture").unwrap();
+        fs::write(base.join(REVISION).join("ready"), REVISION).unwrap();
+        assert_eq!(Profile::Step15.managed_at(&root), Some(python));
         fs::remove_dir_all(root).unwrap();
     }
 

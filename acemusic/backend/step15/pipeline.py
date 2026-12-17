@@ -93,8 +93,6 @@ class LiveMusic(MusicTokens):
 
 class StepPipeline(WholeSong):
     def __init__(self, args, on_load):
-        from ...host.accelerator import enable_gpu_compatibility
-
         if getattr(args, "backend", None) == "mlx":
             import mlx.core as mx
 
@@ -103,12 +101,13 @@ class StepPipeline(WholeSong):
             self.device = self.lm_device = "gpu"
             self.bits = args.bits or 4
         else:
-            enable_gpu_compatibility()
             from ..pytorch.worker import select_device
 
             self.device = str(select_device(args.audio_device))
             self.lm_device = args.lm_device or self.device
             self.backend = args.lm_backend or "transformers"
+            if self.backend != "transformers":
+                raise ValueError("ACE-Step PyTorch requires the Transformers LM on M1-Music")
 
         self.on_load = on_load
         self.root = args.models / "step15"
@@ -120,8 +119,6 @@ class StepPipeline(WholeSong):
         self.allowed = step15.audio_ids(self.tokenizer)
         self.lm = self.pipe = None
         if self.staged:
-            if self.backend == "vllm":
-                raise ValueError("Staged generation requires Transformers")
             step15.recipe(step15.audio_path(self.root, self.dit), self.dit)
             if getattr(args, "lora", None):
                 # Validate against the actual DiT before confirming a model switch.
@@ -139,22 +136,7 @@ class StepPipeline(WholeSong):
 
                 self.lm = Qwen(self.path, self.bits)
                 return
-            if self.backend != "vllm":
-                self.lm = step15.load_lm(self.path, self.lm_device)
-                return
-            import torch
-            from ..vllm_budget import budget
-
-            # Use one ordinary causal request, with room left for the DiT and VAE.
-            if not torch.cuda.is_available() or self.lm_device not in ("cuda", "cuda:0"):
-                raise ValueError("ACE-Step vLLM requires a GPU. Use Transformers for CPU inference.")
-            cache, share = budget(torch.cuda.get_device_properties(0).total_memory)
-            self.lm = step15.load_vllm(
-                self.path,
-                16384,
-                kv_cache_memory_bytes=args.kv_cache_memory_bytes or cache,
-                gpu_memory_utilization=args.gpu_memory_utilization or share,
-            )
+            self.lm = step15.load_lm(self.path, self.lm_device)
 
     def load_audio(self):
         path = step15.audio_path(self.root, self.dit)
@@ -177,12 +159,9 @@ class StepPipeline(WholeSong):
 
             mx.clear_cache()
             return
-        import torch
+        from ...host.accelerator import release_cache
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        elif torch.backends.mps.is_available():
-            torch.mps.empty_cache()
+        release_cache(self.device)
 
     def write_codes(self, session):
         options = session.options

@@ -9,8 +9,7 @@ def catalog(args):
     preferred = routes(args, device)[0]
     candidates = [preferred]
     if not args.commands:
-        native = "mlx" if device["unified_memory"] else "pytorch"
-        candidates = list(dict.fromkeys([preferred, native, "cpp"]))
+        candidates = list(dict.fromkeys([preferred, "mlx", "pytorch", "cpp"]))
     choices = []
     # Why a backend has no row, so a client with no device to select can say what is missing
     # instead of only that nothing matched.
@@ -19,7 +18,7 @@ def catalog(args):
         bits = []
         lm = None
         reason = None
-        for precision in [None] if backend == "configured" else [4, 8, 16]:
+        for precision in [None] if backend == "configured" else [16] if backend == "pytorch" else [4, 8, 16]:
             try:
                 config, _, _ = configuration(args, device, backend, precision)
                 bits.append(precision)

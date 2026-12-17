@@ -100,27 +100,24 @@ class ParkEncodersTest(unittest.TestCase):
             low_dit._conditions({"caption": "rock", "lyrics": "test", "duration_seconds": 30})
         self.assertGreaterEqual(low_dit.model.to.call_count, 2)
 
-    def test_audio_expandable_segments_is_opt_in_and_respects_user_alloc_conf(self):
-        from acemusic.backend.pytorch.worker import _configure_allocator
+    def test_device_selection_is_mps_cpu_only(self):
+        from acemusic.host.accelerator import select_device, release_cache
 
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ACEMUSIC_AUDIO_EXPANDABLE_SEGMENTS", None)
-            os.environ.pop("PYTORCH_ALLOC_CONF", None)
-            _configure_allocator()
-            self.assertNotIn("PYTORCH_ALLOC_CONF", os.environ)
-
-        with patch.dict(os.environ, {"ACEMUSIC_AUDIO_EXPANDABLE_SEGMENTS": "1"}, clear=False):
-            os.environ.pop("PYTORCH_ALLOC_CONF", None)
-            _configure_allocator()
-            self.assertEqual(os.environ.get("PYTORCH_ALLOC_CONF"), "expandable_segments:True")
-
-        with patch.dict(
-            os.environ,
-            {"ACEMUSIC_AUDIO_EXPANDABLE_SEGMENTS": "1", "PYTORCH_ALLOC_CONF": "max_split_size_mb:128"},
-            clear=False,
-        ):
-            _configure_allocator()
-            self.assertEqual(os.environ.get("PYTORCH_ALLOC_CONF"), "max_split_size_mb:128")
+        with patch("torch.backends.mps.is_available", return_value=False), patch("torch.cuda.is_available", side_effect=AssertionError("CUDA must not be probed")):
+            self.assertEqual(select_device(None).type, "cpu")
+            self.assertEqual(select_device("auto").type, "cpu")
+            self.assertEqual(select_device("cpu").type, "cpu")
+            with self.assertRaisesRegex(ValueError, "MPS is unavailable"):
+                select_device("mps")
+            for name in ("cuda", "xpu", "musa"):
+                with self.assertRaises(ValueError):
+                    select_device(name)
+        with patch("torch.backends.mps.is_available", return_value=True), patch("torch.mps.empty_cache") as empty:
+            self.assertEqual(select_device(None).type, "mps")
+            release_cache("cpu")
+            empty.assert_not_called()
+            release_cache("mps")
+            empty.assert_called_once()
 
 
 if __name__ == "__main__":

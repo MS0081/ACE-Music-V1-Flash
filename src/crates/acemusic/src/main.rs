@@ -121,27 +121,22 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
     let json = options.get_flag("json");
     let quiet = options.get_flag("quiet") || json;
     let plan = acemusic::plan::recommend(&acemusic::hardware::detect());
-    let runtime = plan.as_ref().map_or(Runtime::Vllm, |plan| plan.runtime);
+    let runtime = plan.as_ref().map_or(Runtime::Mlx, |plan| plan.runtime);
     let root = model_directory(options, &saved)?;
     let explicit = options
         .get_one::<String>("precision")
         .and_then(|value| Precision::parse(value));
-    let automatic = saved["launch"]["mode"] != "off"
-        && std::env::var("ACEMUSIC_AUTO_CONFIG").as_deref() != Ok("0");
     let precision = explicit
-        .or_else(|| {
-            if runtime == Runtime::Mlx {
-                flash_mlx_width(&root, saved_mlx_width(&saved), false).and_then(mlx_precision)
-            } else if automatic && saved["launch"]["mode"] == "manual" {
-                saved["launch"]["precision"]
-                    .as_str()
-                    .and_then(Precision::parse)
-            } else {
-                None
-            }
-        })
+        .or_else(|| flash_mlx_width(&root, saved_mlx_width(&saved), false).and_then(mlx_precision))
         .or(plan.as_ref().map(|plan| plan.precision))
-        .unwrap_or(Precision::Bf16);
+        .unwrap_or(Precision::Int4);
+    anyhow::ensure!(
+        matches!(
+            precision,
+            Precision::Int4 | Precision::Int8 | Precision::Bf16
+        ),
+        "M1-Music supports 4/8-bit MLX and BF16 weights"
+    );
     let preparing = python.is_some();
     // Concurrent setup processes must not share a partial download or conversion.
     let _setup_lock = if preparing {
@@ -156,36 +151,16 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
     } else {
         None
     };
-    let local_target = if runtime == Runtime::Mlx {
-        Some(fetch::mlx_target(&root, precision))
-    } else {
-        acemusic::plan::resolve_target(&root, precision).0
-    };
+    let local_target = Some(fetch::mlx_target(&root, precision));
     let complete = |dir: &std::path::Path| {
         dir.join("model.safetensors").is_file() && dir.join("config.json").is_file()
-    };
-    // The drafter quantized like this language model, else the BF16 one.
-    let drafter_for = |target: &std::path::Path, available: &dyn Fn(&str) -> bool| {
-        let name = target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("lm");
-        fetch::drafter_folder(runtime, name, available)
     };
     // An existing installation can prepare its drafter with both hubs offline.
     let installed = local_target.filter(|dir| complete(dir));
     if let (Some(python), Some(target)) = (python, installed.as_ref()) {
-        let drafter = drafter_for(target, &|_| true);
+        let drafter = "drafter";
         if complete(&root.join(drafter)) {
-            return finish_setup(
-                python,
-                runtime,
-                &root,
-                target,
-                &root.join(drafter),
-                quiet,
-                json,
-            );
+            return finish_setup(python, &root, target, &root.join(drafter), quiet, json);
         }
     }
     let hub = match options.get_one::<String>("source").map(String::as_str) {
@@ -213,15 +188,7 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
                         "{error}\nPreparing the drafter from the BF16 one already installed."
                     );
                 }
-                return finish_setup(
-                    python,
-                    runtime,
-                    &root,
-                    target,
-                    &root.join("drafter"),
-                    quiet,
-                    json,
-                );
+                return finish_setup(python, &root, target, &root.join("drafter"), quiet, json);
             }
             if error.is::<fetch::Refused>() {
                 anyhow::bail!(
@@ -232,11 +199,7 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
             return Err(error);
         }
     };
-    let mut folders = fetch::folders(
-        fetch::folder_runtime(runtime, std::env::consts::OS),
-        precision,
-        &remote,
-    );
+    let mut folders = fetch::folders(runtime, precision, &remote);
     // An explicit width still asks for that published checkpoint. Otherwise,
     // keep a compatible local MLX target, including BF16 that quantizes on load.
     let reuse_mlx = runtime == Runtime::Mlx && explicit.is_none();
@@ -249,7 +212,7 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
         folders[0] = folder;
     }
     let target = kept.clone().unwrap_or_else(|| root.join(folders[0]));
-    let drafter = drafter_for(&target, &|folder| fetch::published(&remote, folder));
+    let drafter = "drafter";
     if preparing {
         folders = if kept.is_some() {
             vec![drafter]
@@ -346,15 +309,7 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
         return Err(error);
     }
     if let Some(python) = python {
-        return finish_setup(
-            python,
-            runtime,
-            &root,
-            &target,
-            &root.join(drafter),
-            quiet,
-            json,
-        );
+        return finish_setup(python, &root, &target, &root.join(drafter), quiet, json);
     }
     acemusic::settings::merge(&serde_json::json!({ "models": root }))?;
     if json {
@@ -368,11 +323,10 @@ fn download(options: &clap::ArgMatches, python: Option<&std::path::Path>) -> any
 /// Only activate a derived drafter after the conversion succeeds.
 fn finish_setup(
     python: &std::path::Path,
-    runtime: acemusic::plan::Runtime,
     root: &std::path::Path,
     target: &std::path::Path,
     drafter: &std::path::Path,
-    quiet: bool,
+    _quiet: bool,
     json: bool,
 ) -> anyhow::Result<i32> {
     for directory in [drafter.to_owned(), target.to_owned()] {
@@ -384,27 +338,9 @@ fn finish_setup(
             );
         }
     }
-    let music = runtime == acemusic::plan::Runtime::Vllm;
-    if music {
-        let mut cmd = std::process::Command::new(python);
-        acemusic::runtime::isolate(&mut cmd);
-        cmd.args([
-            "-I",
-            "-u",
-            "-m",
-            "acemusic.backend.pytorch.lm_reduce_drafter",
-        ])
-        .arg(drafter)
-        .arg(target);
-        acemusic::runtime::run(&mut cmd, &mut |line| {
-            if !quiet {
-                eprintln!("{line}");
-            }
-        })?;
-    }
-    acemusic::settings::merge(&serde_json::json!({
-        "models": root, "music_drafter_target": music.then_some(target),
-    }))?;
+    acemusic::settings::merge(
+        &serde_json::json!({ "models": root, "music_drafter_target": null }),
+    )?;
     if json {
         println!(
             "{}",
@@ -625,24 +561,8 @@ fn run() -> anyhow::Result<i32> {
             );
         }
         match plan {
-            None => match hardware.musa() {
-                // The MUSA stack is prepared by hand with pip, so there is no plan to apply.
-                // Name the card and the document rather than the generic sentence.
-                Some(gpu) => println!(
-                    "No plan is measured for {name}: its MUSA PyTorch and vLLM builds are \
-                     prepared by hand. The service still starts vLLM and PyTorch and uses \
-                     the released drafter when drafter/ is installed. Steps and supported \
-                     precisions: docs/MUSA.md.",
-                    name = gpu.name
-                ),
-                None => println!(
-                    "
-No configuration is chosen automatically for this computer; the service uses its defaults."
-                ),
-            },
+            None => println!("M1-Music requires macOS on Apple Silicon; no GPU plan is available."),
             Some(plan) => {
-                use acemusic::plan::Runtime;
-                let on = |value: bool| if value { "on" } else { "off" };
                 println!(
                     "
 Recommended ({} class{})",
@@ -653,24 +573,7 @@ Recommended ({} class{})",
                         ", below the supported sizes"
                     }
                 );
-                match plan.runtime {
-                    Runtime::Mlx => {
-                        println!(
-                            "  Language model   4-bit unless --bits or the page asks for another"
-                        )
-                    }
-                    Runtime::Rocm => {
-                        let runtime = acemusic::plan::rocm_language_model(std::env::consts::OS);
-                        println!(
-                            "  Language model   {} on {runtime} (--lm-backend {runtime})",
-                            plan.precision.name()
-                        );
-                        println!(
-                            "  Audio models     PyTorch DiT and audio decoder (--backend pytorch)"
-                        );
-                    }
-                    Runtime::Vllm => println!("  Language model   {}", plan.precision.name()),
-                }
+                println!("  Language model   4-bit unless --bits or the page asks for another");
                 println!(
                     "  Generation       {}",
                     if plan.staged {
@@ -679,26 +582,11 @@ Recommended ({} class{})",
                         "streamed"
                     }
                 );
-                if plan.runtime != Runtime::Mlx {
-                    println!("  Low-VRAM mode    {}", on(plan.low_vram));
-                }
-                if plan.runtime == Runtime::Vllm {
-                    println!("  Vocabulary split {}", on(plan.split_vocab));
-                    println!("  float16 decoder  {}", on(plan.decoder_half));
-                    println!(
-                        "  Draft model      {}",
-                        match plan.drafter {
-                            acemusic::plan::Drafter::Yes => "recommended",
-                            acemusic::plan::Drafter::Untested => "not measured for this size",
-                            acemusic::plan::Drafter::Unprofitable => "off: slower here",
-                        }
-                    );
-                }
                 for note in &plan.notes {
                     println!("  Note: {note}");
                 }
                 println!("
-The service applies this by itself. Flags of `acemusic service start` (--staged, and --precision with an NVIDIA GPU, ...) override it for one launch.");
+The service applies this by itself. Flags of `acemusic service start` (--staged, --bits, ...) override it for one launch.");
             }
         }
         return Ok(0);

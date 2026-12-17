@@ -25,19 +25,7 @@ const NATIVE_MESSAGES = [
   ['ACEMUSIC_UV must point to uv {version} or newer', 'error.uv_version'],
   ['Could not download the official uv installer', 'error.uv_download'],
   ['uv installation did not produce a usable executable', 'error.uv_install'],
-  ['Automatic setup supports Apple silicon and Windows/Linux x64 with NVIDIA GPUs. For another backend, ' +
-    'prepare its environment and set ACEMUSIC_PYTHON.', 'error.platform'],
-  ["Automatic setup installs the NVIDIA CUDA environment, but this computer's GPU is an AMD Radeon. " +
-    'On Windows the language model runs on the captured-graph runtime (--lm-backend nanovllm) and the DiT ' +
-    'and decoder on PyTorch, both from the ROCm build of PyTorch (torch 2.14.0+rocm10.1.0, CPython 3.14 x64), ' +
-    'which the locked Windows resolution does not carry. Prepare that environment, then point ACEMUSIC_PYTHON ' +
-    'at its interpreter; see the AMD GPU sections of docs/INSTALL.md.', 'error.amd_windows'],
-  ['Automatic setup installs the NVIDIA CUDA environment, but no GPU was found: {looked}. With an AMD GPU ' +
-    'the language model runs on the captured-graph runtime (--lm-backend nanovllm) and the audio models on ' +
-    'the ROCm build of PyTorch: set ACEMUSIC_PYTHON to the interpreter that has PyTorch, then pass ' +
-    '--lm-backend nanovllm. Other devices use the C++ backend from a source checkout.', 'error.no_gpu'],
-  ['nvidia-smi did not answer and no AMD adapter is among the display adapters', 'error.no_gpu.windows'],
-  ['nvidia-smi did not answer and no AMD card is in /sys/class/drm', 'error.no_gpu.linux'],
+  ['M1-Music supports macOS on Apple Silicon only', 'error.platform'],
   ['Python environment verification failed: {detail}', 'error.verify'],
 ];
 

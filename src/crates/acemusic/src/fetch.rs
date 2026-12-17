@@ -431,21 +431,6 @@ pub fn published_mlx_target(path: &Path, remote: &[RemoteFile]) -> Option<&'stat
         .find(|name| std::ffi::OsStr::new(name) == local && published(remote, name))
 }
 
-/// The runtime whose folders a download fetches on this system.
-///
-/// An AMD GPU on Linux samples the language model in vLLM, which reads a checkpoint
-/// quantized beforehand (`lm-int4`, `lm-int8`) exactly as it does on an NVIDIA GPU. Without
-/// this, `acemusic download --precision int4` fetched the bfloat16 `lm` there and the
-/// 4-bit benchmark still had nothing to load. On Windows the captured-graph runtime packs
-/// the released `lm` as it loads, so that folder is the right one at every precision.
-pub fn folder_runtime(runtime: Runtime, os: &str) -> Runtime {
-    if runtime == Runtime::Rocm && crate::plan::rocm_language_model(os) == "vllm" {
-        Runtime::Vllm
-    } else {
-        runtime
-    }
-}
-
 /// Whether the hub holds a folder of that name.
 pub fn published(remote: &[RemoteFile], folder: &str) -> bool {
     remote.iter().any(|file| {
@@ -455,64 +440,22 @@ pub fn published(remote: &[RemoteFile], folder: &str) -> bool {
     })
 }
 
-/// The draft model that goes with a language-model folder. With vLLM the FP8 and MXFP8
-/// language models have drafters quantized the same way (`drafter-fp8`, `drafter-mxfp8`);
-/// every other one, and MLX, which quantizes as it loads, uses the BF16 `drafter`. The BF16
-/// one stands in when the matching one is not `available` (published, or installed).
-pub fn drafter_folder(
-    runtime: Runtime,
-    lm: &str,
-    available: impl Fn(&str) -> bool,
-) -> &'static str {
-    let matching = match (runtime, lm) {
-        (Runtime::Vllm, "lm-fp8") => "drafter-fp8",
-        (Runtime::Vllm, "lm-mxfp8") => "drafter-mxfp8",
-        _ => "drafter",
-    };
-    if available(matching) {
-        matching
-    } else {
-        "drafter"
-    }
-}
-
-/// The repository folders a configuration loads, given what the repository holds: the
-/// language model at the wanted precision or the nearest published one, the DiT and the
-/// audio decoder; on Apple silicon the language model MLX quantized ahead of time for the
-/// precision (`lm` at 16 bits, or when it is not published) and the draft model MLX
-/// decodes with.
-pub fn folders(runtime: Runtime, precision: Precision, remote: &[RemoteFile]) -> Vec<&'static str> {
-    let published = |folder: &str| published(remote, folder);
-    match runtime {
-        Runtime::Mlx => {
-            // 1.1 GB at 4 bits and 2.1 GB at 8 bits, against 3.9 GB for `lm`.
-            let lm = mlx_folder(precision)
-                .filter(|folder| published(folder))
-                .unwrap_or("lm");
-            vec![lm, "drafter", "dit", "decoder"]
-        }
-        // The captured-graph runtime packs the released checkpoint as it loads. Linux, where
-        // vLLM samples instead, arrives here as `Runtime::Vllm` (`folder_runtime`).
-        Runtime::Rocm => vec!["lm", "dit", "decoder"],
-        Runtime::Vllm => {
-            let lm = std::iter::once(precision)
-                .chain(precision.substitutes().iter().copied())
-                .map(Precision::directory)
-                .find(|folder| published(folder))
-                .unwrap_or("lm");
-            vec![lm, "dit", "decoder"]
-        }
-    }
+/// The Mac product uses the released drafter and MLX-native weights where published.
+pub fn folders(
+    _runtime: Runtime,
+    precision: Precision,
+    remote: &[RemoteFile],
+) -> Vec<&'static str> {
+    let lm = mlx_folder(precision)
+        .filter(|folder| published(remote, folder))
+        .unwrap_or("lm");
+    vec![lm, "drafter", "dit", "decoder"]
 }
 
 /// Keep already-installed precision variants and draft models on the same release.
 /// A new installation still downloads only the hardware-recommended folders.
 pub fn include_installed(folders: &mut Vec<&'static str>, remote: &[RemoteFile], root: &Path) {
-    let names = Precision::ALL
-        .into_iter()
-        .map(|precision| precision.directory())
-        .chain(MLX_FOLDERS)
-        .chain(["drafter", "drafter-fp8", "drafter-mxfp8"]);
+    let names = MLX_FOLDERS.into_iter().chain(["lm", "drafter"]);
     for name in names {
         if !folders.contains(&name)
             && root.join(name).join("model.safetensors").is_file()
@@ -1140,35 +1083,6 @@ mod tests {
     }
 
     #[test]
-    fn each_language_model_gets_the_drafter_quantized_like_it() {
-        let all = |_: &str| true;
-        for (lm, drafter) in [
-            ("lm", "drafter"),
-            ("lm-int8", "drafter"),
-            ("lm-int4", "drafter"),
-            ("lm-fp8", "drafter-fp8"),
-            ("lm-mxfp8", "drafter-mxfp8"),
-        ] {
-            assert_eq!(drafter_folder(Runtime::Vllm, lm, all), drafter, "{lm}");
-        }
-        // MLX quantizes the BF16 drafter as it loads it.
-        assert_eq!(drafter_folder(Runtime::Mlx, "lm", all), "drafter");
-        // The BF16 drafter stands in where the matching one is not published or installed.
-        assert_eq!(
-            drafter_folder(Runtime::Vllm, "lm-fp8", |folder| folder == "drafter"),
-            "drafter"
-        );
-        let remote: Vec<RemoteFile> = ["drafter-fp8/config.json", "drafter/config.json"]
-            .iter()
-            .map(|path| file(path, 1))
-            .collect();
-        assert!(published(&remote, "drafter-fp8"));
-        assert!(!published(&remote, "drafter-mxfp8"));
-        // "drafter" is not taken for a prefix of "drafter-fp8".
-        assert!(!published(&remote[..1], "drafter"));
-    }
-
-    #[test]
     fn the_folders_follow_the_configuration_and_what_is_published() {
         let remote: Vec<RemoteFile> = [
             "lm/config.json",
@@ -1185,19 +1099,6 @@ mod tests {
         .map(|path| file(path, 1))
         .collect();
         let chosen = |runtime, precision| folders(runtime, precision, &remote);
-        assert_eq!(
-            chosen(Runtime::Vllm, Precision::Int8),
-            ["lm-int8", "dit", "decoder"]
-        );
-        assert_eq!(
-            chosen(Runtime::Vllm, Precision::Bf16),
-            ["lm", "dit", "decoder"]
-        );
-        // Not published: the nearest one that needs no more memory, as the service loads.
-        assert_eq!(
-            chosen(Runtime::Vllm, Precision::Mxfp8),
-            ["lm-int4", "dit", "decoder"]
-        );
         // Apple silicon: the folder MLX quantized ahead of time, else `lm`.
         assert_eq!(
             chosen(Runtime::Mlx, Precision::Int4),
@@ -1218,23 +1119,6 @@ mod tests {
         assert_eq!(
             published_mlx_target(Path::new("existing models/lm-mlx-8bit"), &remote),
             None
-        );
-        // An AMD GPU: vLLM's quantized folder on Linux, the released one on Windows.
-        assert_eq!(
-            folders(
-                folder_runtime(Runtime::Rocm, "linux"),
-                Precision::Int4,
-                &remote
-            ),
-            ["lm-int4", "dit", "decoder"]
-        );
-        assert_eq!(
-            folders(
-                folder_runtime(Runtime::Rocm, "windows"),
-                Precision::Int4,
-                &remote
-            ),
-            ["lm", "dit", "decoder"]
         );
         let files = select(&remote, &["lm", "drafter"]);
         // "lm" takes neither lm-int8, lm-mlx-4bit nor the README, "drafter" not drafter-music.

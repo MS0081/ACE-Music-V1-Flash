@@ -1,14 +1,12 @@
 """Low-frequency, out-of-process memory sampling. Device totals include other applications."""
 
-import json
-import os
 import re
 import sys
 import ctypes
 from threading import Event, Thread
 from time import perf_counter
 
-from .device import amd_cards, output
+from .device import output
 
 
 def resident_bytes(pids):
@@ -28,16 +26,7 @@ def resident_bytes(pids):
             return {p.pid: p.memory_info().rss for p in workers.values()}
         except (psutil.Error, OSError):
             return {}
-    if sys.platform == "win32":
-        command = [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { "
-            "'{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,($_.WorkingSetSize / 1KB -as [long]) }",
-        ]
-    else:
-        command = ["ps", "-axo", "pid=,ppid=,rss="]
+    command = ["ps", "-axo", "pid=,ppid=,rss="]
     processes = [
         tuple(map(int, line.split()))
         for line in output(command).splitlines()
@@ -77,57 +66,13 @@ class MemoryProbe:
     def __init__(self, device):
         self.runtime = device["gpu"].get("runtime")
         self.read_footprint = footprint_reader()
-        self.card = None
-        visible = {
-            "musa": "MUSA_VISIBLE_DEVICES",
-            "rocm": "HIP_VISIBLE_DEVICES",
-        }.get(self.runtime, "CUDA_VISIBLE_DEVICES")
-        self.gpu_id = device["gpu"].get("uuid") or os.environ.get(visible, "0").split(",")[0]
-        if self.runtime == "metal":
-            self.source = "IORegistry AGX In use system memory (device-wide unified memory)"
-        elif self.runtime == "cuda":
-            # PyTorch may return the bare UUID. nvidia-smi requires the GPU- prefix.
-            # Preserve numeric indices and existing GPU or MIG selectors.
-            if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", self.gpu_id, re.I):
-                self.gpu_id = f"GPU-{self.gpu_id}"
-            self.source = f"nvidia-smi memory.used (whole device {self.gpu_id})"
-        elif self.runtime == "musa":
-            self.source = f"mthreads-gmi FB Memory Usage.Used (whole device {self.gpu_id})"
-        elif self.runtime == "rocm" and len(cards := amd_cards()) == 1:
-            self.card = cards[0] / "mem_info_vram_used"
-            self.source = f"amdgpu device VRAM ({self.card.parent.parent.name})"
-        else:
-            self.source = None
+        self.source = "IORegistry AGX In use system memory (device-wide unified memory)" if self.runtime == "metal" else None
 
     def gpu_mib(self):
         if self.runtime == "metal":
             stats = output(["ioreg", "-r", "-d", "1", "-c", "AGXAccelerator", "-l"])
             match = re.search(r'"In use system memory"\s*=\s*(\d+)', stats)
             return round(int(match[1]) / 2**20, 1) if match else None
-        if self.runtime == "cuda":
-            used = output(
-                [
-                    "nvidia-smi",
-                    "--id",
-                    self.gpu_id,
-                    "--query-gpu=memory.used",
-                    "--format=csv,noheader,nounits",
-                ]
-            )
-            return int(used) if used.isdigit() else None
-        if self.runtime == "musa":
-            # The JSON report follows the tool's banner; parse from the first brace.
-            report = output(["mthreads-gmi", "-q", "-i", self.gpu_id, "--json"])
-            try:
-                usage = json.loads(report[report.index("{") :])["GPU"][0]["FB Memory Usage"]
-                return round(int(str(usage["Used"]).removesuffix("MiB")), 1)
-            except (ValueError, KeyError, IndexError):
-                return None
-        if self.card:
-            try:
-                return round(int(self.card.read_text()) / 2**20, 1)
-            except (ValueError, OSError):
-                pass
         return None
 
 

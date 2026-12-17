@@ -854,7 +854,6 @@ fn serve_once(
     }
     let runtime = acemusic::runtime::Launch::resolve(&launch_options, &saved["launch"]);
     let mlx = runtime.executor == acemusic::runtime::Profile::Mlx;
-    let vllm = runtime.executor == acemusic::runtime::Profile::Step15Vllm;
     if selection.any()
         && !mlx
         && (launch_options["backend"] == "mlx" || launch_options["lm-backend"] == "mlx")
@@ -896,12 +895,10 @@ fn serve_once(
             || ((selection.yue2 || selection.step10)
                 && (given("lm-device") || given("lm-backend") || given("staged")))
             || (given("bits") && (!mlx || selection.step10))
-            || (vllm && given("staged"))
             || other("backend", if mlx { "mlx" } else { "pytorch" })
-            || (!vllm
-                && (other("lm-backend", if mlx { "mlx" } else { "transformers" })
-                    || given("kv-cache-memory-bytes")
-                    || given("gpu-memory-utilization"))))
+            || other("lm-backend", if mlx { "mlx" } else { "transformers" })
+            || given("kv-cache-memory-bytes")
+            || given("gpu-memory-utilization"))
     {
         bail!(
             "Incompatible launch flags. Use MLX on Apple silicon or PyTorch. Only ACE-Step 1.5 accepts a separate LM backend. --bits selects the MLX LM precision."
@@ -921,27 +918,14 @@ fn serve_once(
     let mut chosen = launch::decide(
         &hardware,
         &launch::Flags {
-            precision: options
-                .get_one::<String>("precision")
-                .and_then(|text| acemusic::plan::Precision::parse(text)),
             bits: given("bits"),
             mlx_bits: acemusic::models::saved_mlx_width(&saved),
             target: options.get_one::<String>("target").map(PathBuf::from),
-            explicit_drafter: given("drafter"),
-            music_drafter_target: saved["music_drafter_target"].as_str().map(PathBuf::from),
             staged: options.get_flag("staged"),
-            kv_cache: given("kv-cache-memory-bytes"),
-            gpu_memory_utilization: given("gpu-memory-utilization"),
-            explicit_device: given("audio-device") || given("lm-device"),
-            // The plan describes MLX on Apple silicon, and elsewhere vLLM with the PyTorch
-            // audio models.
             other_runtime: audio_cpp
                 || given("commands")
-                || if hardware.unified_memory {
-                    other("backend", "mlx") || other("lm-backend", "mlx")
-                } else {
-                    given("bits") || other("backend", "pytorch") || other("lm-backend", "vllm")
-                },
+                || other("backend", "mlx")
+                || other("lm-backend", "mlx"),
         },
         &saved["launch"],
         &models,
@@ -965,11 +949,10 @@ fn serve_once(
             recipe.vae.into(),
         ];
         chosen.environment.clear();
-        chosen.staged = !vllm
-            && (options.get_flag("staged")
-                || chosen.report["applied"]["low_vram"] == true
-                || (mlx && chosen.staged)
-                || (auto_mlx && hardware.ram_bytes.is_some_and(|ram| ram < 24 << 30)));
+        chosen.staged = options.get_flag("staged")
+            || chosen.report["applied"]["low_vram"] == true
+            || (mlx && chosen.staged)
+            || (auto_mlx && hardware.ram_bytes.is_some_and(|ram| ram < 24 << 30));
         chosen.report["applied"] = json!({"staged":chosen.staged});
         chosen.report["model"] = json!(acemusic::addons::STEP_MODEL);
         chosen.report["step_lm"] = json!(recipe.lm);
@@ -1001,16 +984,16 @@ fn serve_once(
                 .arguments
                 .extend(["--backend".into(), backend.into()]);
         }
-        if vllm && !given("lm-backend") {
-            chosen
-                .arguments
-                .extend(["--lm-backend".into(), "vllm".into()]);
-        }
         if mlx && !selection.step10 {
             let explicit = options.get_one::<String>("bits");
             let bits = explicit.map(String::as_str).unwrap_or_else(|| {
                 if auto_mlx {
-                    launch::music_mlx_bits(step.map(|r| r.lm), chosen.staged, hardware.ram_bytes, hardware.gpu().and_then(|gpu| gpu.free_bytes))
+                    launch::music_mlx_bits(
+                        step.map(|r| r.lm),
+                        chosen.staged,
+                        hardware.ram_bytes,
+                        hardware.gpu().and_then(|gpu| gpu.free_bytes),
+                    )
                 } else {
                     "4"
                 }

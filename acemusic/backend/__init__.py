@@ -425,21 +425,17 @@ def add_model_arguments(parser):
         help="finish and stop the language model before the audio models start, "
         "for a GPU that cannot hold both; audio is not streamed while tokens arrive",
     )
-    parser.add_argument("--audio-device", help="PyTorch device, for example cuda, mps or cpu")
+    parser.add_argument("--audio-device", help="PyTorch device: mps or cpu")
     parser.add_argument(
         "--lm-device",
-        help="Transformers baseline device, for example cuda, mps or cpu "
-        "(default: the first available of cuda, mps, cpu)",
+        help="Transformers baseline device: mps or cpu (default: mps when available)",
     )
     parser.add_argument(
         "--bits",
         type=int,
         choices=(4, 8, 16),
         help="LM weight precision (default: 4; cpp loads the smallest converted GGUF, "
-        "16 = F16, 8 = Q8_0, 4 = Q4_K_M; nanovllm packs to 4 bits as it loads "
-        "and accepts 8 or 16 as well; vllm loads the compressed-tensors checkpoint "
-        "of that width, --target or MODELS/lm-int4 / lm-int8 (FP8 and MXFP8 through "
-        "--target), and BF16 without it; "
+        "16 = F16, 8 = Q8_0, 4 = Q4_K_M; "
         "transformers runs BF16 only)",
     )
     parser.add_argument(
