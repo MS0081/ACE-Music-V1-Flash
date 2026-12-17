@@ -13,17 +13,13 @@ pub enum Precision {
     Bf16,
     Int8,
     Int4,
-    Fp8,
-    Mxfp8,
 }
 
 impl Precision {
-    pub const ALL: [Precision; 5] = [
+    pub const ALL: [Precision; 3] = [
         Precision::Bf16,
         Precision::Int8,
         Precision::Int4,
-        Precision::Fp8,
-        Precision::Mxfp8,
     ];
 
     pub fn name(self) -> &'static str {
@@ -31,8 +27,6 @@ impl Precision {
             Precision::Bf16 => "bf16",
             Precision::Int8 => "int8",
             Precision::Int4 => "int4",
-            Precision::Fp8 => "fp8",
-            Precision::Mxfp8 => "mxfp8",
         }
     }
 
@@ -48,8 +42,6 @@ impl Precision {
             Precision::Bf16 => "lm",
             Precision::Int8 => "lm-int8",
             Precision::Int4 => "lm-int4",
-            Precision::Fp8 => "lm-fp8",
-            Precision::Mxfp8 => "lm-mxfp8",
         }
     }
 
@@ -60,8 +52,6 @@ impl Precision {
             Precision::Bf16 => &[Precision::Int8, Precision::Int4],
             Precision::Int8 => &[Precision::Int4],
             Precision::Int4 => &[],
-            Precision::Fp8 => &[Precision::Int4],
-            Precision::Mxfp8 => &[Precision::Fp8, Precision::Int4],
         }
     }
 }
@@ -111,8 +101,6 @@ pub struct Plan {
     pub split_vocab: bool,
     pub decoder_half: bool,
     pub audio_vram_gib: Option<f64>,
-    pub kv_cache_memory_bytes: u64,
-    pub gpu_memory_utilization: f64,
     pub basis: Basis,
     pub notes: Vec<String>,
 }
@@ -154,8 +142,6 @@ pub fn for_apple(chip: &str) -> Plan {
         split_vocab: false,
         decoder_half: false,
         audio_vram_gib: None,
-        kv_cache_memory_bytes: 0,
-        gpu_memory_utilization: 0.0,
         basis: if measured {
             Basis::Measured
         } else {
@@ -319,6 +305,8 @@ mod tests {
             std::fs::create_dir_all(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("config.json"), "{}").unwrap();
         };
+        assert!(Precision::parse("fp8").is_none());
+        assert!(Precision::parse("mxfp8").is_none());
         assert_eq!(resolve_target(&root, Precision::Int8).0, None);
         install("lm");
         let (folder, precision, note) = resolve_target(&root, Precision::Int8);
@@ -328,7 +316,7 @@ mod tests {
         );
         assert!(note.unwrap().contains("needs more GPU memory"));
         install("lm-int4");
-        let (folder, precision, note) = resolve_target(&root, Precision::Mxfp8);
+        let (folder, precision, note) = resolve_target(&root, Precision::Int8);
         assert_eq!(
             (folder, precision),
             (Some(root.join("lm-int4")), Some(Precision::Int4))

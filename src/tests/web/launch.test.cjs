@@ -41,7 +41,7 @@ test('manual edits preserve hidden choices without saving environment overrides'
   page.document.querySelector = () => ({ value: 'off' });
 });
 
-test('CLI vLLM budgets take precedence and warn only when the value changed', () => {
+test('retired vLLM budgets never become applied Mac settings', () => {
   const page = context();
   vm.runInContext(settings, page);
   const launch = {
@@ -52,8 +52,8 @@ test('CLI vLLM budgets take precedence and warn only when the value changed', ()
     'gpu-memory-utilization': '0.50',
     'kv-cache-memory-bytes': String(2 ** 29),
   });
-  assert.equal(actual.kv_cache_memory_bytes, 2 ** 29);
-  assert.deepEqual(Array.from(page.overriddenChoices(launch, actual)), ['kv_cache_memory_bytes']);
+  assert.equal(actual.kv_cache_memory_bytes, undefined);
+  assert.deepEqual(Array.from(page.overriddenChoices(launch, actual)), []);
 });
 
 test('ACE-Step has one selector and keeps both Flash tuning and CLI overrides', () => {

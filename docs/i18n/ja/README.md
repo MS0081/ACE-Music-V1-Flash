@@ -175,7 +175,6 @@ Claude Code では、`/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`、�
 | --- | --- |
 | [インストールとモデル](docs/INSTALL.md) | 各種マシンと精度、8 GB モード、ソースからのインストール、モデルの保存先 |
 | [オプションの audio.cpp バックエンド](docs/AUDIOCPP.md) | 音楽、読み上げ、効果音用の GGUF モデルとバージョンの切り替え |
-| [Moore Threads GPU](docs/MUSA.md) | MUSA 環境を手動で準備する方法：PyTorch、vLLM、MATE、およびこのカードで使える精度 |
 | [コマンドライン](docs/CLI.md) と [コマンドリファレンス](skills/acemusic/references/cli.md) | タスク別の全コマンドと、すべてのオプション |
 | [アプリガイド](docs/APP.md) と [デスクトップクライアント](docs/desktop.md) | Web ページとデスクトップアプリでの曲の作成、編集、カバー、ライブラリ、設定 |
 | [HTTP API](docs/API.md) | サービスが受け付けるすべてのリクエストと使用例 |

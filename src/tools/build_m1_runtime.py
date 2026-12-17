@@ -14,12 +14,15 @@ import plistlib
 
 ROOT = Path(__file__).resolve().parents[2]
 MACOS_MINIMUM = "26.2"
-EXTRAS = ("mlx", "audiocpp", "pytorch", "yue2", "step15", "step10")
+EXTRAS = ("mlx", "audiocpp", "pytorch", "yue2", "step15", "step10", "sheetsage2")
 PROJECT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 UV_VERSION = re.search(r'const UV_VERSION: &str = "([^"]+)";', (ROOT / "src/crates/acemusic/src/runtime.rs").read_text()).group(1)
 PROBE = """import sys, platform, importlib.metadata as m
 import acemusic.engine, numpy, scipy, soundfile, transformers
 import mlx.core, mlx_lm, mlx_dspark, torch, diffusers, tiktoken, pypinyin, espeakng_loader
+import torchaudio, mir_eval, pretty_midi, mido
+from acemusic.cover.sheetsage2_runner import missing_dependencies
+assert not missing_dependencies(), missing_dependencies()
 assert sys.version_info[:2] == (3, 13) and platform.machine() == 'arm64'
 assert m.version('acemusic') == sys.argv[1]
 print('Embedded Python', sys.version.split()[0], 'MLX', m.version('mlx'), 'Torch', m.version('torch'), 'Diffusers', m.version('diffusers'))
@@ -184,7 +187,7 @@ def embed(stage, app):
     info = json.loads((stage / "runtime-info.json").read_text())
     if (info.get("macos_minimum") != MACOS_MINIMUM or info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64"
             or not info["python"].startswith("3.13.") or info["app_version"] != PROJECT_VERSION
-            or info.get("source_sha256") != source_digest()):
+            or info.get("source_sha256") != source_digest() or info.get("extras") != list(EXTRAS)):
         raise SystemExit("Staged runtime does not match the current source, lock and architecture; prepare it again")
     if os.environ.get("TAURI_SIGNING_PRIVATE_KEY") or os.environ.get("APPLE_SIGNING_IDENTITY", "-") != "-":
         raise SystemExit("Embedded runtime currently supports local ad-hoc candidates only; public signing must run after embedding.")

@@ -121,7 +121,7 @@ pub fn model_selection(
     if model == "flash" && !explicit {
         return Ok(Default::default());
     }
-    if options.contains_id("precision") {
+    if options.try_contains_id("precision").unwrap_or(false) {
         anyhow::bail!("LM precision only applies to Flash");
     }
     if options
@@ -212,7 +212,7 @@ fn service_options(command: Command) -> Command {
         .after_help("Native Rust HTTP service, queue and library. Set ACEMUSIC_PYTHON to the existing model environment. Inference and hyperparameters remain in Python.")
         .arg(text("port", "Listen port; defaults to ACEMUSIC_HOST's, else the first free one from 23765").value_parser(value_parser!(u16)))
         .arg(text("audiocpp", "Run a local audio.cpp recipe (MODELS/audio.cpp/ID.json) instead of the recommended backend")
-            .conflicts_with_all(["model","lora","commands","step-lm","step-dit","step-vae","backend","lm-backend","target","decoder","drafter","dit","bits","precision","loop-depth","staged","audio-device","lm-device","draft-text","draft-music","ar-python","audio-python","kv-cache-memory-bytes","gpu-memory-utilization"]))
+            .conflicts_with_all(["model","lora","commands","step-lm","step-dit","step-vae","backend","lm-backend","target","decoder","drafter","dit","bits","loop-depth","staged","audio-device","lm-device","draft-text","draft-music","ar-python","audio-python"]))
         .arg(text("audiocpp-version", "Installed audio.cpp build ID (default: recommended)").requires("audiocpp"))
         .arg(text("backend", "Audio backend; cpp renders audio in C++").value_parser(["mlx", "pytorch", "cpp"]))
         .arg(text("lm-backend", "Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives")
@@ -236,11 +236,6 @@ fn service_options(command: Command) -> Command {
             "draft-music",
             "Draft proposals per round for music tokens; 0 disables drafting",
         ))
-        .arg(
-            text("precision", "vLLM language model precision; defaults to the choice for this GPU")
-                .value_parser(["bf16", "int8", "int4", "fp8", "mxfp8"])
-                .conflicts_with_all(["target", "bits"]),
-        )
         .arg(flag("staged", "Unload LM before audio inference; disables streaming overlap"))
         .arg(flag("fixed-window", "Use fixed 768-frame audio workers (already enabled)"));
     for (name, help) in [
@@ -253,30 +248,19 @@ fn service_options(command: Command) -> Command {
         ("dit", "DiT model directory override"),
         ("decoder", "Audio decoder directory override"),
         ("out", "Audio and song-library directory"),
-        ("audio-device", "PyTorch device, e.g. cuda, mps or cpu"),
-        (
-            "lm-device",
-            "Transformers baseline device; defaults to cuda, mps, then cpu",
-        ),
+        ("audio-device", "PyTorch device: mps, cpu or auto"),
+        ("lm-device", "Transformers device: mps, cpu or auto"),
         ("ar-python", "Python interpreter for the LM worker"),
         ("audio-python", "Python interpreter for audio workers"),
         ("commands", "JSON file with custom worker commands"),
     ] {
-        serve = serve.arg(text(name, help));
+        let arg = text(name, help);
+        serve = serve.arg(if matches!(name, "audio-device" | "lm-device") {
+            arg.value_parser(["mps", "cpu", "auto"])
+        } else {
+            arg
+        });
     }
-    serve = serve
-        .arg(
-            text(
-                "kv-cache-memory-bytes",
-                "vLLM KV cache budget (default: sized to the GPU)",
-            )
-            .value_parser(value_parser!(u64)),
-        )
-        .arg(
-            text("gpu-memory-utilization", "vLLM startup free-memory share")
-                .value_parser(value_parser!(f64)),
-        );
-
     serve
 }
 
@@ -366,9 +350,9 @@ fn model_source(command: Command) -> Command {
         .arg(
             text(
                 "precision",
-                "Language model precision instead of the choice for this GPU",
+                "MLX weight precision instead of the recommended choice",
             )
-            .value_parser(["bf16", "int8", "int4", "fp8", "mxfp8"]),
+            .value_parser(["bf16", "int8", "int4"]),
         )
 }
 
@@ -433,13 +417,13 @@ pub fn parser() -> Command {
         .after_help("Fields: bpm, caption, duration, keyscale, language, timesignature. Lines starting with # are ignored.");
 
     Command::new("acemusic")
-        .about("ACE Music V1 Flash: songs on this computer")
+        .about("M1-Music: songs on this Mac")
         .disable_help_subcommand(true)
         .disable_version_flag(true)
         .arg(Arg::new("version").long("version").short('V').action(ArgAction::SetTrue))
         .after_help("ACEMUSIC_HOST selects the service. ps only checks status. Built-in examples work offline.")
         .subcommand(model_source(client("setup", "Prepare the shared Python environment with uv; does not start models"))
-            .arg(flag("with-drafter", "Enable DSpark for the selected LM; prepare the vLLM music drafter locally")))
+            .arg(flag("with-drafter", "Include the compatible full DSpark drafter for Flash MLX")))
         .subcommand(client("hardware", "Show this computer's GPU and the launch configuration chosen for it"))
         .subcommand(client("update", "Check whether a newer release of ACE Music is published"))
         .subcommand(model_source(client("download", "Download the model files this computer's configuration loads"))
@@ -491,7 +475,7 @@ pub fn parser() -> Command {
         .subcommand(lyrics(client("edit", "Change song title or uploaded lyrics/description").arg(song(true)))
             .arg(text("title", "Song title")).arg(text("description", "Uploaded song description")))
         .subcommand(client("sheetsage2", "Check or configure SheetSage2")
-            .arg(Arg::new("folder").help("Folder containing SheetSage2/, MERT-v2-FullSong/ and .venv/")))
+            .arg(Arg::new("folder").help("Folder containing pinned SheetSage2/ and MERT-v2-FullSong/ model files")))
 }
 
 #[cfg(test)]
@@ -536,50 +520,47 @@ mod tests {
             ] {
                 let mut command = vec!["acemusic", cmd];
                 command.extend(args);
-                assert!(select(&command).is_err());
+                match parser().try_get_matches_from(command) {
+                    Ok(matches) => assert!(
+                        super::model_selection(matches.subcommand().unwrap().1, &saved).is_err()
+                    ),
+                    Err(_) => {} // A retired service flag is rejected by the parser itself.
+                }
             }
         }
     }
 
     #[test]
-    fn every_precision_flag_offers_exactly_the_known_precisions() {
-        let known: Vec<&str> = acemusic::plan::Precision::ALL
-            .iter()
-            .map(|precision| precision.name())
-            .collect();
-        for path in [
-            &["serve"][..],
-            &["service", "start"],
-            &["setup"],
-            &["download"],
-        ] {
-            let mut command = parser();
-            for name in path {
-                command = command.find_subcommand(name).expect("subcommand").clone();
+    fn native_precision_flags_reject_non_mac_runtimes() {
+        for command in ["setup", "download"] {
+            for precision in ["bf16", "int8", "int4"] {
+                assert!(
+                    parser()
+                        .try_get_matches_from(["acemusic", command, "--precision", precision])
+                        .is_ok()
+                );
             }
-            let argument = command
-                .get_arguments()
-                .find(|argument| argument.get_id() == "precision")
-                .expect("--precision");
-            let offered: Vec<String> = argument
-                .get_possible_values()
-                .iter()
-                .map(|value| value.get_name().to_owned())
-                .collect();
-            assert_eq!(offered, known, "{path:?}");
-            // The parser itself refuses anything else, and names what it takes.
-            let mut arguments = vec!["acemusic"];
-            arguments.extend(path.iter().copied());
-            arguments.extend(["--precision", "fp16"]);
-            let error = parser()
-                .color(ColorChoice::Never)
-                .try_get_matches_from(arguments)
-                .unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::InvalidValue, "{path:?}");
-            assert!(
-                error.to_string().contains("bf16, int8, int4, fp8, mxfp8"),
-                "{error}"
-            );
+            for precision in ["fp8", "mxfp8", "fp16"] {
+                let error = parser()
+                    .color(ColorChoice::Never)
+                    .try_get_matches_from(["acemusic", command, "--precision", precision])
+                    .unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::InvalidValue);
+            }
+        }
+        for path in [&["serve"][..], &["service", "start"]] {
+            for (flag, value) in [
+                ("--precision", "int4"),
+                ("--kv-cache-memory-bytes", "1024"),
+                ("--gpu-memory-utilization", "0.5"),
+                ("--lm-backend", "vllm"),
+                ("--audio-device", "cuda"),
+            ] {
+                let mut args = vec!["acemusic"];
+                args.extend(path.iter().copied());
+                args.extend([flag, value]);
+                assert!(parser().try_get_matches_from(args).is_err());
+            }
         }
     }
 

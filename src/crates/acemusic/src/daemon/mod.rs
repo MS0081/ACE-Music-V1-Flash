@@ -896,9 +896,7 @@ fn serve_once(
                 && (given("lm-device") || given("lm-backend") || given("staged")))
             || (given("bits") && (!mlx || selection.step10))
             || other("backend", if mlx { "mlx" } else { "pytorch" })
-            || other("lm-backend", if mlx { "mlx" } else { "transformers" })
-            || given("kv-cache-memory-bytes")
-            || given("gpu-memory-utilization"))
+            || other("lm-backend", if mlx { "mlx" } else { "transformers" }))
     {
         bail!(
             "Incompatible launch flags. Use MLX on Apple silicon or PyTorch. Only ACE-Step 1.5 accepts a separate LM backend. --bits selects the MLX LM precision."
@@ -1136,12 +1134,6 @@ fn serve_once(
         if let Some(value) = options.get_one::<String>(name) {
             arguments.extend([format!("--{name}"), value.clone()]);
         }
-    }
-    if let Some(value) = options.get_one::<u64>("kv-cache-memory-bytes") {
-        arguments.extend(["--kv-cache-memory-bytes".into(), value.to_string()]);
-    }
-    if let Some(value) = options.get_one::<f64>("gpu-memory-utilization") {
-        arguments.extend(["--gpu-memory-utilization".into(), value.to_string()]);
     }
     arguments.extend(chosen.arguments);
     if staged {

@@ -13,7 +13,7 @@ service needs no local Python client.
 See [Service guide](service.md) and [Workflows](workflows.md) for shared behavior.
 
 ```text
-ACE Music V1 Flash: songs on this computer
+M1-Music: songs on this Mac
 
 Usage: acemusic [COMMAND]
 
@@ -66,8 +66,8 @@ Options:
       --sheetsage2             Include SheetSage2 and MERT for covers (non-commercial)
       --models <models>        Folder to download into; defaults to the saved models folder
       --source <source>        Where to download from; auto takes Hugging Face when it answers, else ModelScope [default: auto] [possible values: auto, huggingface, modelscope]
-      --precision <precision>  Language model precision instead of the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
-      --with-drafter           Enable DSpark for the selected LM; prepare the vLLM music drafter locally
+      --precision <precision>  MLX weight precision instead of the recommended choice [possible values: bf16, int8, int4]
+      --with-drafter           Include the compatible full DSpark drafter for Flash MLX
   -h, --help                   Print help
 ```
 
@@ -114,7 +114,7 @@ Options:
       --sheetsage2             Include SheetSage2 and MERT for covers (non-commercial)
       --models <models>        Folder to download into; defaults to the saved models folder
       --source <source>        Where to download from; auto takes Hugging Face when it answers, else ModelScope [default: auto] [possible values: auto, huggingface, modelscope]
-      --precision <precision>  Language model precision instead of the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
+      --precision <precision>  MLX weight precision instead of the recommended choice [possible values: bf16, int8, int4]
       --dry-run                Show what would be downloaded and stop
   -h, --help                   Print help
 ```
@@ -157,8 +157,6 @@ Options:
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
           Draft proposals per round for music tokens; 0 disables drafting
-      --precision <precision>
-          vLLM language model precision; defaults to the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
       --staged
           Unload LM before audio inference; disables streaming overlap
       --fixed-window
@@ -176,19 +174,15 @@ Options:
       --out <out>
           Audio and song-library directory
       --audio-device <audio-device>
-          PyTorch device, e.g. cuda, mps or cpu
+          PyTorch device: mps, cpu or auto [possible values: mps, cpu, auto]
       --lm-device <lm-device>
-          Transformers baseline device; defaults to cuda, mps, then cpu
+          Transformers device: mps, cpu or auto [possible values: mps, cpu, auto]
       --ar-python <ar-python>
           Python interpreter for the LM worker
       --audio-python <audio-python>
           Python interpreter for audio workers
       --commands <commands>
           JSON file with custom worker commands
-      --kv-cache-memory-bytes <kv-cache-memory-bytes>
-          vLLM KV cache budget (default: sized to the GPU)
-      --gpu-memory-utilization <gpu-memory-utilization>
-          vLLM startup free-memory share
       --upstream-port <upstream-port>
           Proxy an existing loopback tunnel
   -h, --help
@@ -254,8 +248,6 @@ Options:
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
           Draft proposals per round for music tokens; 0 disables drafting
-      --precision <precision>
-          vLLM language model precision; defaults to the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
       --staged
           Unload LM before audio inference; disables streaming overlap
       --fixed-window
@@ -273,19 +265,15 @@ Options:
       --out <out>
           Audio and song-library directory
       --audio-device <audio-device>
-          PyTorch device, e.g. cuda, mps or cpu
+          PyTorch device: mps, cpu or auto [possible values: mps, cpu, auto]
       --lm-device <lm-device>
-          Transformers baseline device; defaults to cuda, mps, then cpu
+          Transformers device: mps, cpu or auto [possible values: mps, cpu, auto]
       --ar-python <ar-python>
           Python interpreter for the LM worker
       --audio-python <audio-python>
           Python interpreter for audio workers
       --commands <commands>
           JSON file with custom worker commands
-      --kv-cache-memory-bytes <kv-cache-memory-bytes>
-          vLLM KV cache budget (default: sized to the GPU)
-      --gpu-memory-utilization <gpu-memory-utilization>
-          vLLM startup free-memory share
   -h, --help
           Print help
 
@@ -634,7 +622,7 @@ Check or configure SheetSage2
 Usage: acemusic sheetsage2 [OPTIONS] [folder]
 
 Arguments:
-  [folder]  Folder containing SheetSage2/, MERT-v2-FullSong/ and .venv/
+  [folder]  Folder containing pinned SheetSage2/ and MERT-v2-FullSong/ model files
 
 Options:
       --json   Print one JSON result

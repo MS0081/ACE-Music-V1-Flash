@@ -341,7 +341,7 @@ fn require_launcher(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
-    if let Err(error) = acemusic::m1_paths::validate() {
+    if let Err(error) = acemusic::m1_paths::prepare_data_root() {
         eprintln!("M1-Music cannot start: {error:#}");
         std::process::exit(1);
     }

@@ -237,6 +237,11 @@ impl Addons {
         if !self.any() {
             return Ok(());
         }
+        if self.sheetsage2 && !sheet_runtime_available() {
+            bail!(
+                "SheetSage2 is not compatible with the current M1-Music Python 3.13 runtime. Model download is blocked; no separate Python environment will be installed."
+            );
+        }
         let mut hub = Hub::new(Source::HuggingFace, hf_token);
         for part in self.components() {
             hub.repository = part.repository.into();
@@ -267,11 +272,6 @@ impl Addons {
         progress: &mut dyn FnMut(&Progress),
         mut log: impl FnMut(&str),
     ) -> Result<()> {
-        if self.sheetsage2 && !sheet_runtime_available() {
-            bail!(
-                "SheetSage2 is not compatible with the current M1-Music Python 3.13 runtime. Model download is blocked; no separate Python environment will be installed."
-            );
-        }
         self.download(root, hf_token, cancel, progress)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(fetch::Cancelled.into());
@@ -342,12 +342,10 @@ pub fn sheet_runtime_available() -> bool {
     };
     let mut cmd = Command::new(python);
     runtime::isolate(&mut cmd);
-    cmd.args(["-I", "-B", "-c", concat!(
-        "import sys, importlib.util; ",
-        "assert sys.version_info[:2] == (3, 13); ",
-        "assert all(importlib.util.find_spec(name) is not None for name in ",
-        "('torch','torchaudio','transformers','mir_eval','pretty_midi','mido','soundfile'))"
-    )]);
+    cmd.args([
+        "-I", "-B", "-c",
+        "from acemusic.cover.sheetsage2_runner import missing_dependencies; raise SystemExit(bool(missing_dependencies()))",
+    ]);
     cmd.stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

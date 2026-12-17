@@ -177,7 +177,6 @@ npx skills add ACE-Music/ACE-Music-V1-Flash
 | --- | --- |
 | [安装与模型](docs/INSTALL.md) | 各类电脑与精度选项、8 GB 模式、从源码安装、模型存放位置 |
 | [可选的 audio.cpp 后端](docs/AUDIOCPP.md) | 按任务使用本地 GGUF 模型，安装、更新和回退推理后端 |
-| [摩尔线程 GPU](docs/MUSA.md) | 手动准备 MUSA 环境：PyTorch、vLLM 与 MATE，以及这张卡支持的精度 |
 | [命令行](docs/CLI.md)与[命令参考](skills/acemusic/references/cli.md) | 按任务介绍所有命令，并列出全部选项 |
 | [应用指南](docs/APP.md)与[桌面客户端](docs/desktop.md) | 网页和桌面应用：生成、编辑和翻唱歌曲，以及曲库和设置 |
 | [HTTP API](docs/API.md) | 服务接受的所有请求及示例 |

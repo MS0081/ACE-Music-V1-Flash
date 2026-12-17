@@ -410,16 +410,6 @@ def add_model_arguments(parser):
         "samples on llama.cpp from MODELS/gguf)",
     )
     parser.add_argument(
-        "--kv-cache-memory-bytes",
-        type=int,
-        help="vLLM KV cache budget in bytes (default: sized to the GPU, which the audio models share)",
-    )
-    parser.add_argument(
-        "--gpu-memory-utilization",
-        type=float,
-        help="vLLM's share of the GPU (default: sized to the GPU, which the audio models share)",
-    )
-    parser.add_argument(
         "--staged",
         action="store_true",
         help="finish and stop the language model before the audio models start, "

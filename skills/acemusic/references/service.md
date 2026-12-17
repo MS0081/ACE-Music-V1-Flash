@@ -1,5 +1,7 @@
 # Models and the resident service
 
+> **M1-Music:** This guide retains upstream historical platform descriptions. Only Apple Silicon/macOS, MLX, PyTorch MPS/CPU, Transformers and Metal C++ apply to this product. The current [CLI reference](cli.md) and [Mac installation guide](../../../docs/INSTALL.md) take precedence; retired CUDA, ROCm, vLLM, nano-vLLM and FP8 flags are not available. The installed app uses its single embedded Python 3.13 runtime.
+
 Use this guide when choosing weights, changing precision or backend, starting or stopping the service, or diagnosing startup. The native executable runs a Rust service for HTTP, queue, task state, library and process supervision. Python keeps model execution, hyperparameters and computation checkpoints. Install the native executable separately; the Python package contains inference code and has no Rust build dependency. Apple silicon defaults to MLX; inference backends remain unchanged.
 
 ## Start with a specific model set

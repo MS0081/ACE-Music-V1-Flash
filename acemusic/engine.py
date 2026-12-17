@@ -728,8 +728,6 @@ class Executor:
             "audio_device",
             "ar_python",
             "audio_python",
-            "kv_cache_memory_bytes",
-            "gpu_memory_utilization",
             "commands",
         ):
             value = getattr(self.launch_args, name)

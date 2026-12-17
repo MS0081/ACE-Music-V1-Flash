@@ -1,7 +1,8 @@
 //! The installed M1-Music app owns its runtime, settings, models and service namespace.
 use sha2::{Digest, Sha256};
 use std::{
-    env,
+    env, fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -34,6 +35,22 @@ pub fn bundled_python() -> Option<PathBuf> {
 fn data_root_for(override_path: Option<PathBuf>, home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     if let Some(path) = override_path {
         anyhow::ensure!(path.is_absolute(), "M1_MUSIC_DATA_DIR must be absolute");
+        anyhow::ensure!(
+            !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "M1_MUSIC_DATA_DIR must not contain parent traversal"
+        );
+        anyhow::ensure!(
+            path.parent().is_some(),
+            "M1_MUSIC_DATA_DIR must not be the filesystem root"
+        );
+        if let Some(home) = home.as_ref() {
+            anyhow::ensure!(
+                !home.starts_with(&path),
+                "M1_MUSIC_DATA_DIR must not be the home directory or an ancestor"
+            );
+        }
         return Ok(path);
     }
     let home = home
@@ -53,7 +70,74 @@ fn configured_data_root() -> anyhow::Result<PathBuf> {
 /// the upstream application's settings or panic in a background thread.
 pub fn validate() -> anyhow::Result<()> {
     if installed() {
-        configured_data_root()?;
+        let root = configured_data_root()?;
+        if root.exists() || root.is_symlink() {
+            anyhow::ensure!(
+                !root.is_symlink() && root.is_dir(),
+                "M1-Music data root must be a real directory"
+            );
+            if let (Ok(real), Some(home)) = (root.canonicalize(), env::var_os("HOME")) {
+                if let Ok(home) = PathBuf::from(home).canonicalize() {
+                    anyhow::ensure!(
+                        !home.starts_with(real),
+                        "M1-Music data root must not contain the home directory"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Claim only a new or empty dedicated custom directory. Never adopt an existing
+/// nonempty user directory, and never rewrite another marker. Legacy custom roots
+/// remain usable but their contents cannot be automatically uninstalled.
+#[cfg(unix)]
+fn claim_root(root: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if root.is_symlink() {
+        anyhow::bail!("Refusing a symbolic link as M1-Music data root");
+    }
+    if !root.exists() {
+        fs::create_dir_all(root)?;
+    }
+    if fs::read_dir(root)?.next().is_some() {
+        return Ok(());
+    }
+    let real = root.canonicalize()?;
+    let meta = fs::metadata(&real)?;
+    let marker = serde_json::json!({
+        "product": "com.braindumplabs.m1music",
+        "schema": 1,
+        "root": real,
+        "device": meta.dev(),
+        "inode": meta.ino(),
+    });
+    let path = root.join(".m1-music-owner.json");
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.write_all(&serde_json::to_vec_pretty(&marker)?)?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+pub fn prepare_data_root() -> anyhow::Result<()> {
+    validate()?;
+    #[cfg(unix)]
+    if let Some(root) = data_root() {
+        // The dedicated default root has an established product namespace.
+        // Custom roots require positive ownership proof for automatic removal.
+        if env::var_os("M1_MUSIC_DATA_DIR").is_some() {
+            claim_root(&root)?;
+        }
     }
     Ok(())
 }
@@ -96,6 +180,28 @@ mod tests {
             data_root_for(Some(PathBuf::from("/tmp/m1-instance")), None).unwrap(),
             PathBuf::from("/tmp/m1-instance")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claims_only_empty_custom_roots() {
+        let fixture = std::env::temp_dir().join(format!("m1-owner-{}", uuid::Uuid::new_v4()));
+        let new_root = fixture.join("new");
+        let legacy = fixture.join("legacy");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("personal.txt"), "preserved").unwrap();
+        claim_root(&new_root).unwrap();
+        claim_root(&legacy).unwrap();
+        let marker = new_root.join(".m1-music-owner.json");
+        let initial = fs::read(&marker).unwrap();
+        claim_root(&new_root).unwrap();
+        assert_eq!(fs::read(marker).unwrap(), initial);
+        assert!(!legacy.join(".m1-music-owner.json").exists());
+        assert_eq!(
+            fs::read_to_string(legacy.join("personal.txt")).unwrap(),
+            "preserved"
+        );
+        fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]

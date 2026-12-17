@@ -46,6 +46,10 @@ yue2 = ["torch>=2.14", "tiktoken>=0.14"]
 step15 = ["torch>=2.14", "diffusers==0.43.0"]
 # The 1.0 lyric vocabulary uses tone-numbered Mandarin syllables.
 step10 = ["pypinyin>=0.53,<1"]
+# Optional non-commercial score transcription in the same Python 3.13 runtime.
+# TorchAudio 2.11 uses the stable PyTorch ABI (2.11+); audio inputs are waveforms,
+# so neither TorchCodec nor FFmpeg is required by this extension.
+sheetsage2 = ["torch>=2.14", "torchaudio==2.11.1", "mir_eval==0.8.2", "pretty_midi==0.2.11.post0", "mido==1.3.3"]
 [tool.setuptools.packages.find]
 include = ["acemusic*"]
 

@@ -679,8 +679,6 @@ class NativeService(unittest.TestCase):
             "ar-python": str(self.root / "ar python"),
             "audio-python": str(self.root / "audio python"),
             "commands": str(self.root / "commands.json"),
-            "kv-cache-memory-bytes": "1024",
-            "gpu-memory-utilization": "0.5",
         }
         for name, value in options.items():
             arguments.extend(["--" + name, value])

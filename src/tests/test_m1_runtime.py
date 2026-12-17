@@ -1,4 +1,5 @@
 import os
+import json
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from tools.build_m1_runtime import mach_o, prune_foreign_runtime, source_digest, verify_macos_files
-from tools.m1_uninstall import plan, remove, live_service
+from tools.m1_uninstall import plan, remove, live_service, owned_custom_root, MARKER, PRODUCT_ID, main
 
 
 class PrivateRuntimeTest(unittest.TestCase):
@@ -36,6 +37,7 @@ class PrivateRuntimeTest(unittest.TestCase):
             for name in ("models", "outputs", "config", "runtime", "cache", "audiocpp"):
                 (root / name).mkdir(parents=True)
                 (root / name / "sample").write_text("test")
+            (root / "unrelated.txt").write_text("user data")
             external = home / "unrelated"
             external.mkdir()
             (external / "keep").write_text("user data")
@@ -49,7 +51,9 @@ class PrivateRuntimeTest(unittest.TestCase):
             self.assertFalse((root / "cache").exists())
             for path in plan(root, home, False):
                 remove(path)
-            self.assertFalse(root.exists())
+            self.assertTrue((root / "unrelated.txt").exists())
+            self.assertFalse((root / "models").exists())
+            self.assertFalse((root / "outputs").exists())
             self.assertTrue((external / "keep").exists())
 
     def test_runtime_pruning_is_scoped_to_windows_only_templates(self):
@@ -109,6 +113,46 @@ class PrivateRuntimeTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Automatic deletion is disabled", result.stdout)
             self.assertTrue((custom/"keep").exists())
+
+    def test_owned_custom_root_preserves_unrelated_files_and_linked_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            root = home / "custom"
+            root.mkdir()
+            st = root.stat()
+            marker = {"product": PRODUCT_ID, "schema": 1, "root": str(root),
+                      "device": st.st_dev, "inode": st.st_ino}
+            (root / MARKER).write_text(json.dumps(marker))
+            self.assertTrue(owned_custom_root(root))
+            other = home / "other"
+            other.mkdir()
+            (other / MARKER).write_text(json.dumps(marker))
+            self.assertFalse(owned_custom_root(other))
+            (other / "models").mkdir()
+            (other / "models/keep").write_text("user data")
+            (root / "data").symlink_to(other, target_is_directory=True)
+            (root / "cache").mkdir()
+            (root / "models").mkdir()
+            (root / "keep").write_text("user data")
+            with (patch.dict(os.environ, {"M1_MUSIC_DATA_DIR": str(root)}),
+                  patch("tools.m1_uninstall.Path.home", return_value=home),
+                  patch("tools.m1_uninstall.subprocess.check_output", return_value=""),
+                  patch("builtins.input", return_value="KEEP MEDIA"),
+                  patch.object(sys, "argv", ["uninstall", "--keep-media", "--apply"])):
+                main()
+            self.assertTrue(owned_custom_root(root))
+            self.assertFalse((root / "cache").exists())
+            self.assertTrue((root / "models").exists())
+            with (patch.dict(os.environ, {"M1_MUSIC_DATA_DIR": str(root)}),
+                  patch("tools.m1_uninstall.Path.home", return_value=home),
+                  patch("tools.m1_uninstall.subprocess.check_output", return_value=""),
+                  patch("builtins.input", return_value="DELETE M1-MUSIC DATA"),
+                  patch.object(sys, "argv", ["uninstall", "--all", "--apply"])):
+                main()
+            self.assertFalse((root / MARKER).exists())
+            self.assertFalse((root / "models").exists())
+            self.assertTrue((root / "keep").exists())
+            self.assertTrue((other / "models/keep").exists())
 
     def test_symlink_root_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

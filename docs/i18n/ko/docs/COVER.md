@@ -18,24 +18,14 @@
 
 이하에서는 명령줄로 같은 작업을 수행하는 방법을 설명합니다.
 
-**1. SheetSage2를 설치하고 곡을 악보로 변환합니다.** [SheetSage2](https://huggingface.co/m-a-p/SheetSage2)는 직접 다운로드하고 실행해야 하며, 이 저장소에는 포함되어 있지 않습니다. Hugging Face에 있는 SheetSage2 저장소와 [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) 인코더에 접근할 수 있어야 합니다(합계 약 2.7 GB). Python 3.10 또는 3.11과 FFmpeg도 필요합니다. 가중치에는 비상업적 용도의 CC BY-NC 4.0 라이선스가 적용됩니다. 별도 폴더를 만들고 페이지에서 요구하는 구조로 배치합니다.
+**1. SheetSage2를 준비합니다.** M1-Music은 내장 Python 3.13과 고정된 TorchAudio 및 MIDI 의존성을 사용합니다. [SheetSage2](https://huggingface.co/m-a-p/SheetSage2)와 [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong)의 접근 권한을 받은 후 설정 화면에서 선택하세요. 가중치는 CC BY-NC 4.0(비상업용)입니다.
 
 ```sh
-mkdir sheetsage2 && cd sheetsage2
-hf download m-a-p/SheetSage2 --local-dir SheetSage2
-hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong
-python3.11 -m venv .venv
-.venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt
-.venv/bin/python SheetSage2/infer.py song.mp3 --output cover-score
+acemusic setup --sheetsage2
+acemusic sheetsage2 /path/to/models/sheetsage2
 ```
 
-Windows에서는 같은 단계에 `py -3.11 -m venv .venv`, `.venv\Scripts\pip install ...`, `.venv\Scripts\python SheetSage2\infer.py ...`를 사용합니다.
-
-서비스는 해당 환경에서 곡마다 별도 프로세스로 SheetSage2를 실행합니다(`acemusic/cover/sheetsage2_runner.py`). 따라서 SheetSage2의 의존성이 이 패키지의 의존성과 섞이지 않습니다. GPU에서는 음악 모델이 사용하는 메모리 외에 추가 메모리가 필요합니다. SheetSage2 자체 측정에 따르면 H100에서 최대 약 6 GB를 사용합니다.
-
-NVIDIA에서는 SheetSage2 모델 카드의 안내에 따라 CUDA 인덱스에서 PyTorch를 설치합니다. Mac에서는 PyPI의 PyTorch를 사용할 수 있으며, `--device mps`로 GPU를 사용합니다. M5 Max에서 60초 길이의 곡을 처리할 때 로딩에 3~23초가 걸렸고, 로딩 후 처리 시간은 Metal에서 9~11초, CPU에서 23초였습니다. 두 경우 모두 같은 악보가 나왔습니다(Homebrew의 FFmpeg 7.0 사용).
-
-위와 같은 전체 모드는 보컬 성부와 악기 성부에 코드명이 포함된 악보를 작성하며, 이는 모델이 학습한 악보 형식입니다. 이 모델이 만든 곡을 채보했을 때 보컬 31마디 중 30마디에서 원래 악보가 재현되었습니다. `--melody-only`는 코드를 제외하므로 반주를 더 자유롭게 만들 수 있습니다. 악보를 검토하면서 곡도 함께 듣습니다. 채보 오류는 커버에도 반영됩니다.
+고정된 모델 파일이 필요하며 별도 Python, 가상 환경, pip 설치 또는 FFmpeg는 필요하지 않습니다. 의존성과 CPU/Metal 전처리 검증은 끝났지만 출시 전 실제 모델 전사 검증이 필요합니다. 생성 전에 악보를 확인하세요.
 
 **2. 커버를 생성합니다**. `cover-score/score.abc`를 사용합니다.
 

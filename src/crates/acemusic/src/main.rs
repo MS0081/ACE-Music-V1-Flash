@@ -381,10 +381,7 @@ fn run() -> anyhow::Result<i32> {
     acemusic::m1_paths::validate()?;
     let matches = args::parser().get_matches();
     if matches.get_flag("version") {
-        println!(
-            "acemusic {} (ACE Music V1 Flash)",
-            env!("CARGO_PKG_VERSION")
-        );
+        println!("acemusic {} (M1-Music)", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
     let Some((name, options)) = matches.subcommand() else {
@@ -392,6 +389,13 @@ fn run() -> anyhow::Result<i32> {
         println!();
         return Ok(0);
     };
+    // Read-only commands and dry runs do not claim or create a custom data root.
+    if matches!(name, "setup" | "serve")
+        || (name == "download" && !options.get_flag("dry-run"))
+        || (name == "service" && options.subcommand_name() == Some("start"))
+    {
+        acemusic::m1_paths::prepare_data_root()?;
+    }
     if name == "setup" {
         let saved = acemusic::settings::read();
         let selection = args::provision_selection(options, &saved["launch"])?;

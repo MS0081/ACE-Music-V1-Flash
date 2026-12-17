@@ -2714,19 +2714,12 @@ const secondsText=(seconds)=>`${seconds.toFixed(1)} s`;
 // Saved manual choices this start did not use: a flag, an ACEMUSIC_ variable or a missing
 // model folder came first. Only the fields the launch reports can be compared.
 function appliedChoices(found, config) {
-  // Explicit CLI budgets are strings in /api/service/config. The launcher
-  // omits them from "applied" because it did not supply those arguments.
-  const applied={...found?.applied};
-  for(const key of ["gpu_memory_utilization","kv_cache_memory_bytes"]) {
-    const value=Number(config?.[key.replaceAll("_","-")]);
-    if(Number.isFinite(value) && value>0) applied[key]=value;
-  }
-  return applied;
+  return {...found?.applied};
 }
 function overriddenChoices(found, applied) {
   const saved=found?.saved;
   if (saved?.mode!=="manual") return [];
-  return ["precision","staged",...LAUNCH_SWITCHES,"audio_vram_gib","gpu_memory_utilization","kv_cache_memory_bytes","compile_audio"]
+  return ["precision","staged",...LAUNCH_SWITCHES,"audio_vram_gib","compile_audio"]
     .filter((key)=>key in saved && key in applied && saved[key]!==applied[key]);
 }
 function runtimeFacts() {

@@ -133,14 +133,18 @@ class SheetSage2:
             raise ValueError("M1-Music requires its existing Python 3.13 runtime")
         with TemporaryDirectory() as temp:
             result = Path(temp) / "result.json"
-            done = subprocess.run(
-                [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
-            )
+            try:
+                done = subprocess.run(
+                    [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=90 if "--check" in arguments else 1800,
+                    env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+                )
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError("SheetSage2 transcription timed out") from error
             if done.returncode != 0 or not result.is_file():
                 # The last lines of SheetSage2's own error are what the user needs to see.
                 lines = (done.stderr or done.stdout).strip().splitlines()

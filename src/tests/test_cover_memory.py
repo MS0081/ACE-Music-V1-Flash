@@ -82,3 +82,31 @@ class CoverMemoryTests(unittest.TestCase):
                 runner.main()
             self.assertEqual(json.loads(result.read_text())["missing"], ["torchaudio"])
             self.assertFalse(json.loads(result.read_text())["ok"])
+
+
+    def test_rejects_incompatible_audio_extension(self):
+        versions = {"torch": "2.14.0", "torchaudio": "2.11.1",
+                    "transformers": "5.20.2", "mir-eval": "0.8.2",
+                    "pretty-midi": "0.2.11.post0", "mido": "1.3.3",
+                    "soundfile": "0.13.1"}
+        with (patch.object(runner, "find_spec", return_value=True),
+              patch.object(runner, "version", side_effect=versions.__getitem__)):
+            self.assertEqual(runner.missing_dependencies(), [])
+            versions["torchaudio"] = "2.8.0"
+            self.assertEqual(runner.missing_dependencies(), ["torchaudio==2.11.1"])
+
+    def test_same_size_remote_code_modification_is_rejected(self):
+        import hashlib
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            model = root / "SheetSage2"
+            model.mkdir()
+            code = model / "trusted.py"
+            data = b"pass"
+            code.write_bytes(data)
+            inventory = [{"repository": "m-a-p/SheetSage2", "files": [
+                {"path": "trusted.py", "size": len(data),
+                 "git_oid": hashlib.sha1(b"blob 4\0" + data).hexdigest()}]}]
+            self.assertEqual(runner.missing_models(model, root / "encoder", inventory), [])
+            code.write_bytes(b"exec")
+            self.assertEqual(len(runner.missing_models(model, root / "encoder", inventory)), 1)
