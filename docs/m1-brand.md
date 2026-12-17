@@ -11,9 +11,11 @@ The packager creates a local candidate, not a signed/notarized public installer.
 ## M1 standalone Apple Silicon runtime
 The M1 app requires an embedded, locked Python distribution rather than automatically provisioning runtime packages on first start. Prepare it with the source-pinned uv and existing managed CPython 3.13:
 ```sh
-python3.13 src/tools/build_m1_runtime.py prepare --stage target/m1-runtime --uv "$HOME/.local/bin/uv"
-python3.13 src/tools/build_desktop.py --target aarch64-apple-darwin --m1-runtime-dir target/m1-runtime --audiocpp-dir target/m1-engine-official-arm64 --audiocpp-bundled --bundles dmg
+python3.13 src/tools/build_m1_runtime.py prepare --stage target/m1-embedded-runtime --uv "$HOME/.local/bin/uv"
+python3.13 src/tools/build_desktop.py --target aarch64-apple-darwin --m1-runtime-dir target/m1-embedded-runtime --audiocpp-dir target/m1-engine-official-arm64 --audiocpp-bundled --bundles dmg
 ```
+For a changed dependency lock or interrupted update, repeat the first command with `--update`; the pending receipt blocks embedding until successful verification. Do not create another runtime directory.
+
 The first command assembles the native Python and locked MLX, audio.cpp helpers and Mac-compatible Torch/Diffusers and SheetSage2 extras, builds the current business package wheel, checks imports and does not download model weights. The second inserts the runtime into the actual app, signs native code and verifies the complete bundle before packaging. Local ad-hoc candidates only; public hardened-runtime signing, notarization and signed updater artifacts must be performed after embedding and are not enabled by this path.
 
 The installed app never installs Python or accepts a shell interpreter. Its defaults are isolated under `~/Library/Application Support/M1-Music`; the M1-specific loopback port range and instance identity prevent connecting to upstream ACE. Development source checkouts keep their existing behavior. Model weights and exported user music remain outside the signed bundle. To preview cleanup after quitting the app, invoke its embedded Python:

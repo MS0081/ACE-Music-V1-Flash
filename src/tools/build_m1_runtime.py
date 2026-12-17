@@ -95,7 +95,7 @@ def verify_macos_files(files, advertised):
 def requirements_content(path):
     return "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#")).strip()
 
-def prepare(stage, uv):
+def prepare(stage, uv, update=False):
     if sys.platform != "darwin" or os.uname().machine != "arm64":
         raise SystemExit("M1 embedded runtime assembly requires macOS arm64")
     uv_version = subprocess.check_output([uv, "--version"], text=True).split()[1]
@@ -113,21 +113,33 @@ def prepare(stage, uv):
         *(part for extra in EXTRAS for part in ("--extra", extra)),
         "--format", "requirements.txt", "--output-file", candidate,
         cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
+    info_path = stage / "runtime-info.json"
+    pending = stage / "runtime-info.pending.json"
     if python_root.exists():
-        info_path = stage / "runtime-info.json"
         try:
-            info = json.loads(info_path.read_text()) if info_path.is_file() else {}
-            if (info.get("macos_minimum") not in (None, MACOS_MINIMUM)
+            info = json.loads((info_path if info_path.is_file() else pending).read_text()) if info_path.is_file() or pending.is_file() else {}
+            if (info.get("macos_minimum") != MACOS_MINIMUM
                     or info.get("arch") != "arm64"
                     or not info.get("python", "").startswith("3.13.")
-                    or info.get("app_version") != PROJECT_VERSION
-                    or info.get("extras") != list(EXTRAS)
-                    or info.get("lock_sha256") != digest(ROOT / "uv.lock")
                     or not python.is_file() or not req.is_file()
-                    or requirements_content(req) != requirements_content(candidate)):
+                    or python_root.is_symlink() or site.is_symlink()):
                 raise SystemExit("Existing stage is incomplete or incompatible; refusing overwrite.")
-            # Older receipts did not record the target. Validate the actual binaries.
+            changed = (pending.exists() or info.get("app_version") != PROJECT_VERSION
+                       or info.get("extras") != list(EXTRAS)
+                       or info.get("lock_sha256") != digest(ROOT / "uv.lock")
+                       or requirements_content(req) != requirements_content(candidate))
+            if changed and not update:
+                raise SystemExit("Dependency lock changed; use --update to reconcile the existing stage.")
             verify_macos_files(sorted(p for p in python_root.rglob("*") if mach_o(p)), MACOS_MINIMUM)
+            if changed:
+                # Resolve and verify wheel availability before invalidating the receipt.
+                sync = (uv, "pip", "sync", "--python", python, "--target", site,
+                        "--require-hashes", "--only-binary", ":all:", "--link-mode", "copy")
+                run(*sync, "--dry-run", candidate, env=env)
+                if info_path.exists():
+                    info_path.replace(pending)
+                run(*sync, candidate, env=env)
+                candidate.replace(req)
         finally:
             candidate.unlink(missing_ok=True)
     else:
@@ -135,6 +147,9 @@ def prepare(stage, uv):
         managed = subprocess.check_output([uv, "python", "find", "3.13"], text=True).strip()
         source = Path(subprocess.check_output([managed, "-I", "-B", "-c", "import os,sys;print(os.path.realpath(sys.base_prefix))"], text=True).strip())
         run("/usr/bin/ditto", source, python_root)
+    # Never leave a valid receipt while modifying the runtime.
+    if info_path.exists():
+        info_path.replace(pending)
     # Re-run the hash-checked install to ensure that reused stages are complete.
     # --target never touches the user's installed interpreter; only copied runtime files.
     site.mkdir(parents=True, exist_ok=True)
@@ -158,12 +173,15 @@ def prepare(stage, uv):
     run(uv, "pip", "check", "--python", python, env=env)
     probe_runtime(python, stage)
     verify_macos_files(sorted(p for p in python_root.rglob("*") if mach_o(p)), MACOS_MINIMUM)
-    (stage / "runtime-info.json").write_text(json.dumps({
+    receipt = stage / "runtime-info.json.tmp"
+    receipt.write_text(json.dumps({
         "python": subprocess.check_output([python, "-I", "-B", "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"], text=True).strip(),
         "arch": "arm64", "macos_minimum": MACOS_MINIMUM, "extras": list(EXTRAS), "lock_sha256": digest(ROOT / "uv.lock"),
         "wheel_sha256": wheel_sha, "source_sha256": source_digest(),
         "app_version": PROJECT_VERSION,
     }, indent=2) + "\n")
+    receipt.replace(info_path)
+    pending.unlink(missing_ok=True)
     print("M1 embedded runtime staged:", stage)
 
 def probe_runtime(python, cwd):
@@ -184,6 +202,8 @@ def mach_o(path):
                      b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
 
 def embed(stage, app):
+    if (stage / "runtime-info.pending.json").exists():
+        raise SystemExit("Runtime update incomplete; resume prepare --update before embedding")
     info = json.loads((stage / "runtime-info.json").read_text())
     if (info.get("macos_minimum") != MACOS_MINIMUM or info["lock_sha256"] != digest(ROOT / "uv.lock") or info["arch"] != "arm64"
             or not info["python"].startswith("3.13.") or info["app_version"] != PROJECT_VERSION
@@ -217,14 +237,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("prepare")
-    p.add_argument("--stage", type=Path, required=True)
+    p.add_argument("--stage", type=Path, default=ROOT / "target/m1-embedded-runtime")
     p.add_argument("--uv", default="uv")
+    p.add_argument("--update", action="store_true", help="Reconcile changed locked dependencies in the existing stage")
     p = sub.add_parser("embed")
     p.add_argument("--stage", type=Path, required=True)
     p.add_argument("--app", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.stage.resolve(), args.uv)
+        prepare(args.stage.resolve(), args.uv, args.update)
     else:
         embed(args.stage.resolve(), args.app.resolve())
 

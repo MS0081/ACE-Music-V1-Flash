@@ -89,6 +89,26 @@ with protocol_output() as output:
                 read(0, len(audio))
                 self.assertEqual(measured, [96000, 48000, 96000])
 
+    def test_playback_blocks_match_a_single_range_with_filter_tails(self):
+        from acemusic import audio_output as output
+
+        audio = np.random.default_rng(7).standard_normal((40123, 2), dtype=np.float32)
+        with tempfile.TemporaryDirectory() as directory, patch.object(output, "BLOCK", 8192):
+            path = Path(directory) / "range.f32"
+            for start, end in [(0, len(audio)), (93, 25731), (37, 37)]:
+                for gain in (None, 0.75):
+                    expected = audio[start:end] if gain is None else output.processed_range(audio, start, end, gain)
+                    with patch.object(output, "soft_clip", wraps=output.soft_clip) as clip:
+                        output.write_pcm_range(audio, path, start, end, gain)
+                        for call in clip.call_args_list:
+                            self.assertLessEqual(len(call.args[0]), output.BLOCK + 2 * output.CONTEXT)
+                    self.assertEqual(path.read_bytes(), expected.astype("<f4").tobytes())
+
+            with patch.object(output, "soft_clip", side_effect=RuntimeError("decode error")):
+                with self.assertRaisesRegex(RuntimeError, "decode error"):
+                    output.write_pcm_range(audio, path, 0, len(audio), 1.0)
+            self.assertFalse(path.exists())
+
     def test_measurements_are_forwarded_without_changing_computation(self):
         with tempfile.TemporaryDirectory() as directory:
             facts = []

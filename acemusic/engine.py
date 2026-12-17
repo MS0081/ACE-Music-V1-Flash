@@ -792,8 +792,8 @@ class Executor:
         # These are computations over Rust-selected files, with no library/settings writes.
         from .audio_output import (
             committed_pcm,
-            processed_range,
             write_audio,
+            write_pcm_range,
         )
         from .cover.library import SheetSage2, decode_audio, read_tags, environment_python
         from .artwork import cover_pixels, png
@@ -835,14 +835,9 @@ class Executor:
             write_audio(audio, path, data["format"])
             return {"file": path.name}
         if op == "pcm":
-            start, end = data["start"], data["end"]
-            if data["track"] and len(audio):
-                gain = self._playback_gain(recording, audio)
-                samples = processed_range(audio, start, end, gain)
-            else:
-                samples = audio[start:end]
+            gain = self._playback_gain(recording, audio) if data["track"] and len(audio) else None
             path = directory / data["file"]
-            samples.astype("<f4").tofile(path)
+            write_pcm_range(audio, path, data["start"], data["end"], gain)
             return {"file": path.name}
         if op == "cover":
             path = directory / data["file"]
