@@ -30,6 +30,7 @@ pub struct Launcher {
     /// the M1 data-instance identity; the updater retains its own ownership rules.
     pub started: Mutex<Option<u32>>,
     exiting: AtomicBool,
+    exit_cleaned: Mutex<bool>,
 }
 
 pub fn service_url(value: &str) -> Result<Url> {
@@ -67,6 +68,7 @@ impl Launcher {
             cli,
             started: Mutex::new(None),
             exiting: AtomicBool::new(false),
+            exit_cleaned: Mutex::new(false),
         })
     }
 
@@ -268,6 +270,18 @@ impl Launcher {
 
     pub fn cancel_exit(&self) {
         self.exiting.store(false, Ordering::Release);
+    }
+
+    /// Serialize cleanup across the menu worker and native termination callback.
+    /// A failed attempt remains retryable; a completed one is never repeated.
+    pub fn finish_exit(&self, cleanup: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.begin_exit();
+        let mut cleaned = self.exit_cleaned.lock().unwrap();
+        if !*cleaned {
+            cleanup()?;
+            *cleaned = true;
+        }
+        Ok(())
     }
 
     fn wait_for_startup(&self, timeout: Duration) -> Result<()> {
@@ -528,6 +542,7 @@ mod tests {
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
             exiting: AtomicBool::new(false),
+            exit_cleaned: Mutex::new(false),
         })
     }
 
@@ -556,6 +571,7 @@ mod tests {
             cli,
             started: Mutex::new(None),
             exiting: AtomicBool::new(false),
+            exit_cleaned: Mutex::new(false),
         };
         let drain = Duration::from_millis(3600);
         let server = thread::spawn(move || {
@@ -631,6 +647,7 @@ mod tests {
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
             exiting: AtomicBool::new(false),
+            exit_cleaned: Mutex::new(false),
         };
         assert!(!launcher.probe().unwrap());
     }
@@ -659,6 +676,38 @@ mod tests {
         assert!(!launcher.progress.lock().unwrap().busy);
         launcher.cancel_exit();
         assert!(launcher.begin_exit());
+    }
+
+    #[test]
+    fn native_exit_retries_failed_cleanup_and_never_stops_twice() {
+        let launcher = fixture(r#"{"readiness":"warming"}"#);
+        assert!(launcher.finish_exit(|| bail!("failed stop")).is_err());
+        assert!(launcher.finish_exit(|| Ok(())).is_ok());
+        assert!(launcher.finish_exit(|| panic!("already cleaned")).is_ok());
+        assert!(!launcher.begin_exit());
+    }
+
+    #[test]
+    fn native_exit_waits_for_menu_cleanup_to_finish() {
+        let launcher = fixture(r#"{"readiness":"warming"}"#);
+        let worker = Arc::clone(&launcher);
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        let stop = thread::spawn(move || {
+            worker
+                .finish_exit(|| {
+                    started.send(()).unwrap();
+                    release.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        waiting.recv().unwrap();
+        let native = Arc::clone(&launcher);
+        let exit = thread::spawn(move || native.finish_exit(|| panic!("duplicate shutdown")));
+        finish.send(()).unwrap();
+        stop.join().unwrap();
+        exit.join().unwrap().unwrap();
     }
 
     #[test]

@@ -184,6 +184,13 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+fn finish_exit(launcher: &Launcher, downloads: &models::Downloads) -> anyhow::Result<()> {
+    launcher.finish_exit(|| {
+        downloads.stop_for_exit()?;
+        launcher.stop_for_exit()
+    })
+}
+
 /// All normal exit paths stop the M1-Music service before quitting. On error
 /// keep the client open so the user can retry instead of leaving a silent daemon.
 fn leave(app: &AppHandle) {
@@ -197,21 +204,16 @@ fn leave(app: &AppHandle) {
         let _ = window.hide();
     }
     let app = app.clone();
-    std::thread::spawn(move || {
-        match downloads
-            .stop_for_exit()
-            .and_then(|()| launcher.stop_for_exit())
-        {
-            Ok(()) => app.exit(0),
-            Err(error) => {
-                downloads.cancel_exit();
-                launcher.cancel_exit();
-                show_window(&app);
-                let text = app
-                    .state::<Current>()
-                    .text("stop_failed", &format!("{error:#}"));
-                app.dialog().message(text).title("M1-Music").blocking_show();
-            }
+    std::thread::spawn(move || match finish_exit(&launcher, &downloads) {
+        Ok(()) => app.exit(0),
+        Err(error) => {
+            downloads.cancel_exit();
+            launcher.cancel_exit();
+            show_window(&app);
+            let text = app
+                .state::<Current>()
+                .text("stop_failed", &format!("{error:#}"));
+            app.dialog().message(text).title("M1-Music").blocking_show();
         }
     });
 }
@@ -424,6 +426,11 @@ fn main() {
             let links = app.handle().clone();
             let setup = app.handle().clone();
             let updates = app.handle().clone();
+            // Explicit isolated acceptance only: report layout/initialization facts,
+            // never song data, prompts, credentials or arbitrary page contents.
+            let probe_origin = origin.clone();
+            let probe = std::env::var_os("M1_MUSIC_DATA_DIR").is_some()
+                && std::env::var("M1_MUSIC_GUI_PROBE").as_deref() == Ok("1");
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("M1-Music")
                 .inner_size(1280.0, 850.0)
@@ -432,6 +439,47 @@ fn main() {
                 // page never sees dragover/drop (a library song into the reference slot).
                 // The shell does not use native file drops.
                 .disable_drag_drop_handler()
+                .on_page_load(move |window, payload| {
+                    if !probe || payload.url().origin() != probe_origin
+                        || !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                    {
+                        return;
+                    }
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        eprintln!(
+                            "M1_GUI_NATIVE visible={:?} focused={:?}",
+                            window.is_visible(), window.is_focused()
+                        );
+                        let result = window.eval_with_callback(
+                            r##"(() => {
+                                const visible = (selector) => {
+                                    const el = document.querySelector(selector);
+                                    if (!el) return false;
+                                    const r = el.getBoundingClientRect();
+                                    const s = getComputedStyle(el);
+                                    return r.width > 0 && r.height > 0 &&
+                                        s.display !== "none" && s.visibility !== "hidden";
+                                };
+                                return {
+                                    ready: document.readyState,
+                                    visibility: document.visibilityState,
+                                    width: innerWidth, height: innerHeight,
+                                    studio: visible("main.shell"),
+                                    header: visible("header.top"),
+                                    generate: visible("#generate"),
+                                    attribution: visible("a.online"),
+                                    languageOptions: document.querySelector("#language")?.options.length ?? 0,
+                                    modelState: document.querySelector("#model-chip")?.dataset.state ?? null,
+                                };
+                            })()"##,
+                            |result| eprintln!("M1_GUI_LAYOUT {result}"),
+                        );
+                        if let Err(error) = result {
+                            eprintln!("M1_GUI_LAYOUT_ERROR {error}");
+                        }
+                    });
+                })
                 .on_navigation(move |url| {
                     // The service encodes audio before returning any headers. Stop the
                     // navigation here so a cancelled Save As never starts an export.
@@ -544,7 +592,17 @@ fn main() {
                     api.prevent_exit();
                     leave(app);
                 }
-                tauri::RunEvent::Exit => update::install_on_exit(app),
+                tauri::RunEvent::Exit => {
+                    // AppKit's applicationWillTerminate can emit Exit directly,
+                    // without ExitRequested (e.g. the Dock or native termination).
+                    // Do the same bounded cleanup before the event loop is destroyed.
+                    let launcher = app.state::<Arc<Launcher>>();
+                    let downloads = app.state::<Arc<models::Downloads>>();
+                    match finish_exit(&launcher, &downloads) {
+                        Ok(()) => update::install_on_exit(app),
+                        Err(error) => eprintln!("M1-Music exit cleanup failed: {error:#}"),
+                    }
+                }
                 _ => {}
             }
         });
