@@ -480,7 +480,7 @@ curl -s -X POST $ACE/api/library/upload -H 'X-Filename: original.flac' --data-bi
 
 ### `GET /api/desktop` 和 `POST /api/desktop`
 
-旧版桌面偏好接口固定返回 `{"close_to_tray": false}`，不再保存该选项或允许关闭 M1-Music 后保持服务运行。
+`{"close_to_tray": true}`：是否在关闭桌面窗口时将其隐藏到托盘。保存此设置不会重启服务。
 
 ### `GET /api/update` 和 `POST /api/update`
 

@@ -191,6 +191,15 @@ class WholeSongTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PCM length"):
                 final.load(resumed.checkpoint.name)
 
+    def test_cancel_aborts_only_the_vllm_request(self):
+        engine = Mock()
+        engine.has_unfinished_requests.return_value = True
+        tokens = step15.stream_vllm(engine, {}, Mock(), None, cancelled=lambda: True)
+        self.assertEqual(tokens, [])
+        engine.step.assert_not_called()
+        request_id = engine.add_request.call_args.args[0]
+        engine.abort_request.assert_called_once_with([request_id])
+
     def test_explicit_streaming_and_replay(self):
         from acemusic.backend.step15.streaming import LiveCodes
 

@@ -466,7 +466,7 @@ Set `launch.loop_depth` to 1, 2 or 3 in either mode to choose the number of pass
 
 ### `GET /api/desktop` and `POST /api/desktop`
 
-The legacy desktop preference endpoint always returns `{"close_to_tray": false}`. Keeping the service running after closing M1-Music is no longer supported; requests do not save this preference.
+`{"close_to_tray": true}`: whether closing the desktop window hides it in the tray. Saving it does not restart the service.
 
 ### `GET /api/update` and `POST /api/update`
 

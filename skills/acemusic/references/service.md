@@ -1,7 +1,5 @@
 # Models and the resident service
 
-> **M1-Music:** This guide retains upstream historical platform descriptions. Only Apple Silicon/macOS, MLX, PyTorch MPS/CPU, Transformers and Metal C++ apply to this product. The current [CLI reference](cli.md) and [Mac installation guide](../../../docs/INSTALL.md) take precedence; retired CUDA, ROCm, vLLM, nano-vLLM and FP8 flags are not available. The installed app uses its single embedded Python 3.13 runtime.
-
 Use this guide when choosing weights, changing precision or backend, starting or stopping the service, or diagnosing startup. The native executable runs a Rust service for HTTP, queue, task state, library and process supervision. Python keeps model execution, hyperparameters and computation checkpoints. Install the native executable separately; the Python package contains inference code and has no Rust build dependency. Apple silicon defaults to MLX; inference backends remain unchanged.
 
 ## Start with a specific model set
@@ -92,6 +90,8 @@ A file is written as `NAME.part` and renamed once its size and, for the large fi
 ## Launch configuration chosen for the GPU
 
 On a computer with an NVIDIA GPU the service chooses its language-model precision, streamed or staged generation and the memory switches from the GPU's memory when it starts; on Apple silicon it chooses streamed or staged from the chip. `acemusic hardware` shows what was found and what is recommended, without starting anything (`--json` for the same as data); `GET /api/launch` on a running service adds what that launch applied. The first lines of the service log say the same.
+
+With multiple NVIDIA cards, the planned card is listed first, keeping its original GPU number. Automatic selection prefers the largest total memory when all cards have UUIDs; ties and older drivers keep the original order. To choose a card, set `CUDA_VISIBLE_DEVICES` before starting the app. The first index, GPU UUID or unique GPU UUID prefix determines the plan. An empty or invalid selector gives no NVIDIA recommendation. MIG instance selectors and UUIDs on drivers without UUID reporting retain the previous device order. The service does not replace your mask or rewrite saved manual choices; switch back to automatic configuration to use a fresh recommendation.
 
 | GPU memory | Language model | Generation | Switches | Known from |
 | --- | --- | --- | --- | --- |

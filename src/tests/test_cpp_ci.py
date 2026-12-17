@@ -24,6 +24,7 @@ class CppCI(unittest.TestCase):
             "src/cpp/CMakeLists.txt",
             "src/cpp/llama.patch",
             "src/cpp/ci/build.py",
+            "src/cpp/ci/windows/action.yml",
             *WORKERS,
         ):
             self.write(path)
@@ -69,17 +70,22 @@ class CppCI(unittest.TestCase):
         self.write("src/cpp/src/audio.h", '#include "new.h"')
         self.assertEqual(self.selected(), set(self.targets))
 
-    def test_only_metal_target_is_scheduled(self):
-        self.assertEqual(set(self.targets), {"macos-arm64-metal"})
-        self.write("src/cpp/ci/linux-x64-vulkan.sh", "unrelated historical SDK")
-        self.write("src/cpp/ci/windows/action.yml", "unrelated historical compiler setup")
-        self.targets["linux-x64-vulkan"] = {"os": "ubuntu-24.04", "sdk": "linux-x64-vulkan.sh"}
-        self.targets["windows-x64-cpu"] = {"os": "windows-2022"}
-        self.write(TARGETS, json.dumps(self.targets))
-        self.assertEqual(self.selected(), set())
+    def test_independent_device_changes(self):
+        self.write("src/cpp/ci/linux-x64-vulkan.sh", "changed SDK")
+        self.assertEqual(self.selected(), {"linux-x64-vulkan"})
         self.targets["macos-arm64-metal"]["flags"].append("-DNEW_OPTION=ON")
         self.write(TARGETS, json.dumps(self.targets))
-        self.assertEqual(self.selected(), {"macos-arm64-metal"})
+        self.assertEqual(self.selected(), {"linux-x64-vulkan", "macos-arm64-metal"})
+        self.write("src/cpp/ci/windows/action.yml", "changed compiler setup")
+        self.assertEqual(
+            self.selected(),
+            {
+                "linux-x64-vulkan",
+                "macos-arm64-metal",
+                "windows-x64-cpu",
+                "windows-x64-vulkan",
+            },
+        )
 
     def test_release_uses_the_same_cache_keys_as_the_matching_source_tree(self):
         rows = build_matrix(self.base)["include"]

@@ -403,9 +403,6 @@ impl App {
                 }
             } else if action == "delete_song" {
                 let id = string(&data["id"]);
-                if self.transcribing.lock().unwrap().as_deref() == Some(id) {
-                    bail!("A song is being transcribed; wait until it finishes");
-                }
                 let job = store.get(id)?;
                 // A finished member can still belong to a group that is draining.
                 if !(orphaned(&job)
@@ -558,29 +555,12 @@ impl App {
     }
 
     pub(super) fn upload(&self, name: &str, workspace: &str, bytes: &[u8]) -> Result<Value> {
-        if self.transcription_active() {
-            bail!("A song is being transcribed; wait until it finishes");
-        }
         let id = new_id();
         let directory = self.root.join(&id);
-        // Only this fresh directory may be removed on decode failure.
-        fs::create_dir(&directory)?;
-        let decoded = (|| -> Result<Value> {
-            fs::write(directory.join("upload"), bytes)?;
-            let decoded = self.engine().call("upload", json!({"id":id,"name":name}))?;
-            fs::remove_file(directory.join("upload"))?;
-            decoded["samples"].as_u64().context("Missing audio length")?;
-            Ok(decoded)
-        })();
-        let decoded = match decoded {
-            Ok(value) => value,
-            Err(error) => {
-                if let Err(cleanup) = fs::remove_dir_all(&directory) {
-                    eprintln!("Cleaning failed upload {id}: {cleanup:#}");
-                }
-                return Err(error);
-            }
-        };
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("upload"), bytes)?;
+        let decoded = self.engine().call("upload", json!({"id":id,"name":name}))?;
+        fs::remove_file(directory.join("upload"))?;
         let options = decoded["options"].clone();
         let mut song = song(&options, &json!({"workspace":workspace}));
         song["title"] = decoded["title"].clone();

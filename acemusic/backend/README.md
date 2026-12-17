@@ -1,5 +1,3 @@
-> M1-Music product branch: this upstream technical document is historical reference. Its vLLM, CUDA, ROCm, MUSA and Windows setup instructions do not apply to M1-Music.
-
 # Flash inference backends
 
 English · [简体中文](../../docs/i18n/zh/acemusic/backend/README.md) · [日本語](../../docs/i18n/ja/acemusic/backend/README.md) · [한국어](../../docs/i18n/ko/acemusic/backend/README.md)

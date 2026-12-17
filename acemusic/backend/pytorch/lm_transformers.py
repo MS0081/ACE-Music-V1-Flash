@@ -1,7 +1,9 @@
 """Flash Loop 2 on stock Transformers: the portable baseline for any device it supports.
 
-The MLX worker uses Apple silicon directly. This baseline loads the same release
-into Qwen3_5ForCausalLM and decodes with the Transformers cache on MPS or CPU.
+The vLLM worker (``pytorch/lm.py``) needs Linux vLLM with its Model Runner V2 logits
+processor API, and the MLX worker needs Apple silicon. This runtime loads the same released
+checkpoint into an ordinary ``Qwen3_5ForCausalLM`` and decodes one token at a time with the
+Transformers cache, so it runs wherever Transformers runs: CUDA, ROCm, MPS or the CPU.
 
 It deliberately leaves the attention implementation to Transformers: the checkpoint's
 Qwen3.5 text config is used as published, and the library picks its own kernel for the
@@ -27,8 +29,12 @@ import re
 from time import perf_counter
 
 from ...lm.loop_config import loop_depth, ortho_epsilon
-from ...host.accelerator import release_cache, select_device
+from ...host.accelerator import enable_gpu_compatibility
 from .loop_boundary import inject
+
+# Moore Threads: the compatibility layer must precede the first ``import torch`` below, or
+# ``torch.cuda`` never points at the MUSA device.
+enable_gpu_compatibility()
 
 import torch
 import torch.nn as nn
@@ -323,7 +329,9 @@ class AceMusicFlashTransformersLM(LMStages):
         from transformers import AutoTokenizer
 
         self.dtype = SAMPLES[dtype]
-        self.device = select_device(device)
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+        )
         checkpoint = Path(checkpoint)
         self.tokenizer = AutoTokenizer.from_pretrained(checkpoint, extra_special_tokens={})
         self.first, self.last = contract.validate_music_tokenizer(self.tokenizer)
@@ -447,14 +455,15 @@ class AceMusicFlashTransformersLM(LMStages):
         log.info("releasing the language model weights")
         self.model = None
         self.config = None
-        release_cache(self.device)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 def main():
     """Start the resident Transformers language model."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--device", choices=("mps", "cpu", "auto"), help="Torch device; defaults to MPS then CPU")
+    parser.add_argument("--device", help="Torch device; defaults to cuda, then mps, then cpu")
     parser.add_argument("--dtype", choices=tuple(SAMPLES), default="bfloat16")
     args = parser.parse_args()
     serve(

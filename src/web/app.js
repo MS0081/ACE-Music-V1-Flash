@@ -480,7 +480,7 @@ setupVolume();
 // was pressed or "don't ask again" was chosen. A song counts as heard after NUDGE_HEARD seconds
 // of playing; the 1st, 5th and 20th song heard ask for a star. Liking a song asks too, and
 // disliking one points to the hosted model. The counts are kept in this browser.
-const NUDGE_LINKS={star:"https://github.com/MS0081/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
+const NUDGE_LINKS={star:"https://github.com/ACE-Music/ACE-Music-V1-Flash",online:"https://acemusic.ai/"};
 const NUDGE_LIMIT=3, NUDGE_SONGS=[1,5,20], NUDGE_GAP=24*3600*1000, NUDGE_SECONDS=15, NUDGE_HEARD=30;
 let nudgeTimer=0, nudgeKind="";
 // Playing time of the song on the player, and the songs already counted on this page.
@@ -1795,7 +1795,7 @@ function generationModel(info) {
   return null;
 }
 
-const BACKEND_NAMES={audiocpp:"audio.cpp",mlx:"MLX",pytorch:"PyTorch",cpp:"C++",transformers:"Transformers"};
+const BACKEND_NAMES={audiocpp:"audio.cpp",vllm:"vLLM",mlx:"MLX",pytorch:"PyTorch",cpp:"C++",nanovllm:"nano-vLLM",transformers:"Transformers"};
 function showRunningModel(info) {
   const model=generationModel(info);
   const button=$("generation-model");
@@ -1981,7 +1981,7 @@ async function openTaskModels(requested,preview) {
     if(!matching.length) status.textContent=t("create.missing");
     let previous;
     for (const choice of matching) {
-      const source=choice.model==="audiocpp"?"audio.cpp":"M1-Music";
+      const source=choice.model==="audiocpp"?"audio.cpp":"ACE Music";
       if(previous!==source) {
         const heading=document.createElement("h4");
         heading.textContent=source;
@@ -2218,7 +2218,7 @@ function showModelReadiness(info) {
   showReference();
   showRunningModel(info);
   const kind=info.audio_kind||"music";
-  $("engine-source").textContent=info.model==="audiocpp"?"audio.cpp":"M1-Music";
+  $("engine-source").textContent=info.model==="audiocpp"?"audio.cpp":"ACE Music";
   $("form").dataset.task=kind;
   $("flash-edition").hidden=Boolean(previewTask) || info.model!=="flash";
   if(!previewTask || previewTask===kind) {
@@ -2266,7 +2266,7 @@ function showModelReadiness(info) {
   guidance.closest("label").hidden=guidance.disabled;
   $("wake-models").hidden=readiness!=="cold";
   $("model-readiness").textContent=modelReady?parts.join(t("list.separator")):
-    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling",transcribing:"cover.transcribing"})[readiness]||"model.warming.note")+
+    t(({failed:"model.failed.note",cold:"model.cold",profiling:"model.profiling"})[readiness]||"model.warming.note")+
     (readiness==="failed" && serviceLog ? " "+t("model.failed.log",{path:serviceLog}) : "");
   changeState(active?.status||"idle");
   if(info.busy) $("initialize-model").disabled=$("weight-bits").disabled=true;
@@ -2421,7 +2421,7 @@ try {
     setMetadata({});
     await loadLibrary();
     loadHistory();
-    if(["warming","profiling","transcribing"].includes(info.readiness)) void waitForModel();
+    if(["warming","profiling"].includes(info.readiness)) void waitForModel();
     const session=new URLSearchParams(window.location.search).get("session");
     if(session && /^[0-9a-f]{32}$/.test(session)) {
       const version=await (await api(`/api/sessions/${session}`)).json();
@@ -2516,33 +2516,12 @@ $("cover-check").onclick=async()=>{
 // The score of a library song, transcribed by SheetSage2 if it has none. Resolves to null when
 // SheetSage2 still has to be installed: the action runs again after the install.
 async function songScore(id, retry) {
-  let pending=true, reading=false;
-  const update=async()=>{
-    if(reading) return;
-    reading=true;
-    try {
-      const info=await (await api("/api/info")).json();
-      if(pending) showModelReadiness(info);
-    } catch {}
-    finally { reading=false; }
-  };
-  const timer=setInterval(update,1000);
-  try {
-    const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-    const body=await response.json().catch(()=>({}));
-    if(response.status===409&&body.install) { error(""); askInstall(retry); return null; }
-    if(!response.ok) throw new Error(body.error||t("error.request",{status:response.status}));
-    if(active?.id===id && active.options?.upload) showUploadMetadata(active,body.abc,body.seconds);
-    return body;
-  } finally {
-    pending=false;
-    clearInterval(timer);
-    try {
-      const info=await (await api("/api/info")).json();
-      showModelReadiness(info);
-      if(["warming","transcribing","profiling"].includes(info.readiness)) void waitForModel();
-    } catch {}
-  }
+  const response=await fetch(`/api/sessions/${id}/score`,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const body=await response.json().catch(()=>({}));
+  if(response.status===409&&body.install) { error(""); askInstall(retry); return null; }
+  if(!response.ok) throw new Error(body.error||t("error.request",{status:response.status}));
+  if(active?.id===id && active.options?.upload) showUploadMetadata(active,body.abc,body.seconds);
+  return body;
 }
 // "Cover" on the current song: show its score, transcribing it first when it has none.
 async function showSongScore() {
@@ -2681,13 +2660,16 @@ const fillLaunch=(choices)=>{
   $("launch-staged").value=String(Boolean(choices.staged));
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).checked=Boolean(choices[name]); });
   $("launch-audio_vram_gib").value=choices.audio_vram_gib ?? "";
+  $("launch-gpu_memory_utilization").value=choices.gpu_memory_utilization ?? "";
+  $("launch-kv_cache_mib").value=choices.kv_cache_memory_bytes ? String(choices.kv_cache_memory_bytes/2**20) : "";
   showAudioBudget();
 };
-const recommendedChoices=()=>({...launchPlan.recommended,precision:""});
+const recommendedChoices=()=>({...launchPlan.recommended,precision:"",gpu_memory_utilization:null,kv_cache_memory_bytes:null});
 // The form edits what was saved; the runtime readout above it shows what this launch applied.
 const savedChoices=(found)=>{
   const saved=found.saved||{};
-  return {...found.recommended,...saved,precision:saved.precision};
+  return {...found.recommended,...saved,precision:saved.precision,
+    gpu_memory_utilization:saved.gpu_memory_utilization,kv_cache_memory_bytes:saved.kv_cache_memory_bytes};
 };
 const showLaunchMode=()=>{
   const manual=launchMode()==="manual";
@@ -2695,8 +2677,9 @@ const showLaunchMode=()=>{
   if (!manual && launchPlan?.recommended) fillLaunch(recommendedChoices());
   $("launch-manual").disabled=!manual;
 };
-// Apple Silicon is the only supported hardware planning target.
-const planningGpu=(gpus=[])=>gpus.find((gpu)=>gpu.vendor==="apple");
+// The GPU the models run on, as the service picks it: the first whose vendor has a plan.
+// Windows lists an integrated adapter before the discrete one.
+const planningGpu=(gpus=[])=>gpus.find((gpu)=>["nvidia","apple","amd","musa"].includes(gpu.vendor))||gpus[0];
 const stepRecipe=()=>({
   step_lm:$("launch-step-lm").value,
   step_vae:$("launch-step-vae").value,
@@ -2784,11 +2767,14 @@ const showLaunch=(found)=>{
   $("launch-precision").closest("label").hidden=mlx;
   LAUNCH_SWITCHES.forEach((name)=>{ $(`launch-${name}`).closest("label").hidden=mlx; });
   $("launch-audio_vram_gib").closest("label").hidden=mlx;
+  $("launch-vllm").hidden=mlx;
   $("launch-recommended").textContent=parts.join(" · ");
   // "Recommended" names the precision it stands for; the empty memory fields show theirs.
   const recommended=$("launch-precision").options[0];
   recommended.dataset.i18nValues=JSON.stringify({value:plan.precision.toUpperCase()});
   recommended.textContent=t("settings.precision.auto",{value:plan.precision.toUpperCase()});
+  $("launch-gpu_memory_utilization").placeholder=plan.gpu_memory_utilization ? String(plan.gpu_memory_utilization) : "";
+  $("launch-kv_cache_mib").placeholder=plan.kv_cache_memory_bytes ? String(plan.kv_cache_memory_bytes/2**20) : "";
   const saved=["manual","off"].includes(found.mode) ? found.mode : "auto";
   document.querySelector(`input[name="launch-mode"][value="${saved}"]`).checked=true;
   fillLaunch(saved==="manual" ? savedChoices(found) : recommendedChoices());
@@ -2825,9 +2811,13 @@ const launchChoices=()=>{
   if (launchMlx()) return manual;
   const precision=$("launch-precision").value;
   const budget=Number($("launch-audio_vram_gib").value);
+  const share=Number($("launch-gpu_memory_utilization").value);
+  const cache=Number($("launch-kv_cache_mib").value);
   return {...manual,...(precision ? {precision} : {}),
     ...Object.fromEntries(LAUNCH_SWITCHES.map((name)=>[name,$(`launch-${name}`).checked])),
-    ...($("launch-low_vram").checked && budget>0 ? {audio_vram_gib:budget} : {})};
+    ...($("launch-low_vram").checked && budget>0 ? {audio_vram_gib:budget} : {}),
+    ...(share>0 ? {gpu_memory_utilization:share} : {}),
+    ...(cache>0 ? {kv_cache_memory_bytes:Math.round(cache*2**20)} : {})};
 };
 document.querySelectorAll('input[name="launch-mode"]').forEach((input)=>{ input.onchange=showLaunchMode; });
 $("launch-low_vram").addEventListener("change",showAudioBudget);
@@ -2840,12 +2830,19 @@ const secondsText=(seconds)=>`${seconds.toFixed(1)} s`;
 // Saved manual choices this start did not use: a flag, an ACEMUSIC_ variable or a missing
 // model folder came first. Only the fields the launch reports can be compared.
 function appliedChoices(found, config) {
-  return {...found?.applied};
+  // Explicit CLI budgets are strings in /api/service/config. The launcher
+  // omits them from "applied" because it did not supply those arguments.
+  const applied={...found?.applied};
+  for(const key of ["gpu_memory_utilization","kv_cache_memory_bytes"]) {
+    const value=Number(config?.[key.replaceAll("_","-")]);
+    if(Number.isFinite(value) && value>0) applied[key]=value;
+  }
+  return applied;
 }
 function overriddenChoices(found, applied) {
   const saved=found?.saved;
   if (saved?.mode!=="manual") return [];
-  return ["precision","staged",...LAUNCH_SWITCHES,"audio_vram_gib","compile_audio"]
+  return ["precision","staged",...LAUNCH_SWITCHES,"audio_vram_gib","gpu_memory_utilization","kv_cache_memory_bytes","compile_audio"]
     .filter((key)=>key in saved && key in applied && saved[key]!==applied[key]);
 }
 function runtimeFacts() {
@@ -2889,6 +2886,10 @@ function runtimeFacts() {
     if (applied.audio_vram_gib) on.push(t("settings.runtime.audio_cap",{n:applied.audio_vram_gib}));
     add("settings.runtime.switches",on.length ? on.join(t("list.separator")) : t("settings.runtime.none"));
   }
+  const memory=[];
+  if (applied.gpu_memory_utilization) memory.push(t("settings.runtime.share",{percent:Math.round(applied.gpu_memory_utilization*100)}));
+  if (applied.kv_cache_memory_bytes) memory.push(t("settings.runtime.kv",{n:Math.round(applied.kv_cache_memory_bytes/2**20)}));
+  add("settings.runtime.vllm",memory.join(" · "));
   if (found.mode) {
     const chosen=found.mode==="off" ? "off" : found.applied ? found.mode : "unapplied";
     add("settings.runtime.config",[t(`settings.runtime.mode.${chosen}`),found.applied&&found.recommended?.tier].filter(Boolean).join(" · "));
@@ -3009,7 +3010,7 @@ $("settings-open").onclick=()=>{
   refreshRuntime();
   showAudioEngines(launchPlan).catch(failure=>error(failure.message));
 };
-// The desktop client opens the page with ?client=desktop; only there is there native setup.
+// The desktop client opens the page with ?client=desktop; only there is there a tray.
 if (new URLSearchParams(location.search).get("client")==="desktop") {
   $("cover-model-command").hidden=true;
   $("cover-model-setup").hidden=false;
@@ -3020,36 +3021,38 @@ if (new URLSearchParams(location.search).get("client")==="desktop") {
     const choice=family==="ace-step-1.0" ? {add:"step10"} : family==="yue2" ? {add:"yue2"} : family==="ace-step-1.5" ? stepRecipe() : {add:"flash"};
     location.assign("/__desktop/setup?"+new URLSearchParams(choice));
   };
-  $("desktop-settings").hidden=false;
+  api("/api/desktop").then((response)=>response.json()).then((desktop)=>{
+    $("close-to-tray").checked=Boolean(desktop.close_to_tray);
+    $("desktop-settings").hidden=false;
+  }).catch(()=>{});
+  // Saved at once: it changes only what closing the window does, not the service.
+  $("close-to-tray").onchange=async(event)=>{
+    try { await api("/api/desktop",{close_to_tray:event.target.checked}); }
+    catch (failure) { event.target.checked=!event.target.checked; $("directories-note").textContent=serverText(failure.message); }
+  };
 }
 $("settings-close").onclick=()=>$("settings-dialog").close();
 
-// Whether a newer M1-Music is published; the API closes the channel until signing is configured.
+// Whether a newer ACE Music is published (/api/update, which asks GitHub only when told to).
 // In a browser the page asks once per service start and offers the release page. The desktop
 // client checks at its own start and installs from a native dialog: there "Check now" opens
 // /__desktop/update, which the client intercepts instead of loading.
 const DESKTOP_CLIENT=new URLSearchParams(location.search).get("client")==="desktop";
 const UPDATE_LATER_MS=24*3600*1000;
-let updateChannelConfigured=false;
 function showUpdateStatus(state) {
-  updateChannelConfigured=state.configured===true;
-  $("update-auto").checked=updateChannelConfigured && Boolean(state.auto);
-  $("update-auto").disabled=!updateChannelConfigured;
+  $("update-auto").checked=Boolean(state.auto);
   // Only the desktop client can install by itself; a browser is offered the release page.
   $("update-download-row").hidden=!DESKTOP_CLIENT;
-  $("update-download").checked=updateChannelConfigured && Boolean(state.auto_download);
-  $("update-download").disabled=!updateChannelConfigured;
-  $("update-check").disabled=!updateChannelConfigured;
+  $("update-download").checked=Boolean(state.auto_download);
   const status=$("update-status");
-  if (!updateChannelConfigured) status.textContent=t("settings.updates.not_configured");
-  else if (!state.checked) status.textContent="";
+  if (!state.checked) status.textContent="";
   else if (state.error) status.textContent=t("settings.updates.failed",{error:state.error});
   else if (state.available) status.textContent=t("update.available",{version:state.latest,current:state.current});
   else status.textContent=t("settings.updates.latest",{current:state.current});
 }
 function offerUpdate(state, asked=false) {
   const notice=$("app-update");
-  if (DESKTOP_CLIENT || !updateChannelConfigured || !state.available) { notice.hidden=true; return; }
+  if (DESKTOP_CLIENT || !state.available) { notice.hidden=true; return; }
   if (!asked && (state.latest===state.skipped || Date.now()-Number(stored("update-later")||0)<UPDATE_LATER_MS)) return;
   $("app-update-text").textContent=t("update.available",{version:state.latest,current:state.current});
   $("app-update-go").href=state.url;
@@ -3064,24 +3067,21 @@ $("app-update-go").addEventListener("click",()=>{ $("app-update").hidden=true; }
 api("/api/update").then((response)=>response.json()).then(async(state)=>{
   $("update-settings").hidden=false;
   showUpdateStatus(state);
-  if (updateChannelConfigured && !DESKTOP_CLIENT && state.auto && !state.checked) {
+  if (!DESKTOP_CLIENT && state.auto && !state.checked) {
     state=await (await api("/api/update",{check:true})).json();
     showUpdateStatus(state);
   }
   offerUpdate(state);
 }).catch(()=>{ /* a tunnel to another service has no update route */ });
 $("update-auto").onchange=async(event)=>{
-  if (!updateChannelConfigured) return;
   try { showUpdateStatus(await (await api("/api/update",{auto:event.target.checked})).json()); }
   catch (failure) { event.target.checked=!event.target.checked; $("update-status").textContent=serverText(failure.message); }
 };
 $("update-download").onchange=async(event)=>{
-  if (!updateChannelConfigured) return;
   try { showUpdateStatus(await (await api("/api/update",{auto_download:event.target.checked})).json()); }
   catch (failure) { event.target.checked=!event.target.checked; $("update-status").textContent=serverText(failure.message); }
 };
 $("update-check").onclick=async()=>{
-  if (!updateChannelConfigured) return;
   if (DESKTOP_CLIENT) { location.assign("/__desktop/update"); return; }
   const button=$("update-check");
   button.disabled=true;
@@ -3092,7 +3092,7 @@ $("update-check").onclick=async()=>{
     offerUpdate(state,true);
   } catch (failure) {
     $("update-status").textContent=serverText(failure.message);
-  } finally { button.disabled=!updateChannelConfigured; }
+  } finally { button.disabled=false; }
 };
 api("/api/settings").then((response)=>response.json()).then((directories)=>{
   $("models-directory").value=directories.models;
@@ -3112,6 +3112,10 @@ api("/api/launch").then((response)=>response.json()).then(launch=>{
   if($("settings-dialog").open) return showAudioEngines(launch);
 }).catch(()=>{});
 $("save-directories").onclick=async()=>{
+  // The service takes any positive share and size; the fields hold them to what vLLM accepts.
+  if ($("launch-model").value==="flash" && launchMode()==="manual" && !$("launch-vllm").hidden) {
+    for (const field of [$("launch-gpu_memory_utilization"),$("launch-kv_cache_mib")]) if (!field.reportValidity()) return;
+  }
   const launch=launchChoices();
   if(launch?.model==="audiocpp" && (!launch.audiocpp||!launch.audiocpp_version)) {
     $("audio-engine").open=true;

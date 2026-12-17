@@ -69,6 +69,7 @@ def checkpoint_scheme(path):
 # What --bits asks of a vLLM checkpoint. FP8 and MXFP8 are also 8 bits but another format,
 # chosen with the service's --precision or a --target, never by --bits 8.
 BITS_SCHEME = {4: "int4", 8: "int8", 16: "bf16"}
+SCHEME_LABEL = {"bf16": "BF16", "int4": "INT4", "int8": "INT8", "fp8": "FP8", "mxfp8": "MXFP8", "mlx": "MLX-quantized"}
 
 
 def mlx_checkpoint_bits(path, bits):
@@ -117,6 +118,43 @@ def mlx_language_model(models, bits, required=False):
             f"`acemusic download --precision {precision}`"
         )
     return models / "lm"
+
+
+def vllm_checkpoint(models, target, bits):
+    """The language model directory the vLLM worker loads for ``--bits``.
+
+    vLLM does not quantize as it loads: it reads the packed tensors a compressed-tensors
+    checkpoint stores, so a width is a choice of directory. ``--target`` is used when it
+    holds that width, otherwise ``MODELS/lm-int{bits}`` (``MODELS/lm`` for 16), the names
+    ``src/tools/quantize_lm.py`` and the desktop setup write. The profile makes the same choice.
+    """
+    wanted = BITS_SCHEME[bits]
+    default = models / ("lm" if bits == 16 else f"lm-int{bits}")
+    if target is not None:
+        # A folder the user named is loaded or refused, never swapped for another one.
+        target = Path(target)
+        if not (target / "config.json").is_file():
+            raise ValueError(f"--target {target} has no config.json")
+        found = checkpoint_scheme(target)
+        if found != wanted:
+            raise ValueError(
+                f"--bits {bits} asks for a {SCHEME_LABEL[wanted]} language model, but --target {target} "
+                f"is {SCHEME_LABEL.get(found, 'a mixed-precision checkpoint')}; drop --bits to load it as it is"
+            )
+        return target
+    if (default / "config.json").is_file() and checkpoint_scheme(default) == wanted:
+        return default
+    hint = (
+        ""
+        if bits == 16
+        else f"; write one with `python src/tools/quantize_lm.py --source {models / 'lm'} "
+        f"--out {default} --bits {bits}` in the vLLM environment"
+    )
+    raise ValueError(
+        f"--bits {bits} with the vLLM language model needs a {SCHEME_LABEL[wanted]} checkpoint in "
+        f"{default}, and none was found{hint}, or pass one with --target. "
+        "FP8 and MXFP8 checkpoints are chosen with --target (or the service's --precision), not --bits"
+    )
 
 
 def converted(gguf, name):
@@ -190,6 +228,8 @@ def converted_drafter(gguf, bits):
 # Whether an interpreter has vLLM or torch, asked once per process. Answering it with
 # importlib.util.find_spec keeps either framework out of memory: the coordinator must not load
 # them, and importing them to look costs seconds and gigabytes.
+VLLM_INSTALLED = {}
+FIND_VLLM = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('vllm') else 1)"
 TORCH_INSTALLED = {}
 FIND_TORCH = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('torch') else 1)"
 
@@ -213,6 +253,11 @@ def _installed(cache, code, python):
     return cache[key]
 
 
+def vllm_installed(python):
+    """Whether that interpreter can import vLLM."""
+    return _installed(VLLM_INSTALLED, FIND_VLLM, python)
+
+
 def torch_installed(python):
     """Whether that interpreter can import PyTorch."""
     return _installed(TORCH_INSTALLED, FIND_TORCH, python)
@@ -222,13 +267,21 @@ def language_model_default(audio, apple, python):
     """Which program samples the music tokens when ``--lm-backend`` names none.
 
     The C++ audio programs bring the C++ language model, and MLX runs on Apple silicon.
-    Transformers provides the PyTorch fallback, and converted GGUF models use llama.cpp.
+    Elsewhere the vLLM worker needs a vLLM build, which an AMD GPU on Windows does not have;
+    the hand-written backbone in ``backend/pytorch/nanovllm`` then runs the language model
+    from the released weights, because it needs nothing but PyTorch, Triton and that
+    checkpoint. llama.cpp stays the last fallback: on this platform it has to be built and
+    its models converted into GGUF before it can start at all.
     """
     if audio == "cpp":
         return "cpp"
     if audio == "mlx" or apple:
         return "mlx"
-    return "transformers" if torch_installed(python) else "cpp"
+    if vllm_installed(python):
+        return "vllm"
+    if torch_installed(python):
+        return "nanovllm"
+    return "cpp"
 
 
 def worker_commands(args):
@@ -251,6 +304,9 @@ def worker_commands(args):
         )
     # The C++ audio programs bring the C++ language model unless --lm-backend names another.
     lm = args.lm_backend or language_model_default(audio, apple, args.ar_python)
+    if lm == "vllm" and args.bits is not None:
+        # vLLM reads the width a checkpoint was written with, so --bits picks the directory.
+        args.target = vllm_checkpoint(args.models, args.target, args.bits)
     # MLX without --target loads the folder for its width; the worker chooses again when the
     # page restarts it at another width (mlx_language_model).
     mlx_by_width = lm == "mlx" and args.target is None
@@ -259,7 +315,8 @@ def worker_commands(args):
     # Converted models: src/cpp/convert writes them into MODELS/gguf.
     gguf = args.models / "gguf"
     for name, directory in MODEL_DIRECTORIES.items():
-        # MLX uses the released drafter; C++ uses its converted drafter.
+        # vLLM decodes without the draft model unless --drafter asks for it; the MLX and C++
+        # language models need theirs, and the C++ one uses it when it was converted.
         if getattr(args, name) is None and (name != "drafter" or lm == "mlx"):
             setattr(args, name, args.models / directory)
     # Name a missing model folder here; in a worker it would surface as a loader traceback.
@@ -322,7 +379,7 @@ def worker_commands(args):
         if args.bits not in (None, 16):
             raise ValueError(
                 "--bits is not supported by the Transformers baseline, which runs BF16; "
-                "use --lm-backend cpp or mlx for a quantized language model"
+                "use --lm-backend vllm, nanovllm, cpp or mlx for a quantized language model"
             )
         lm_worker = [
             args.ar_python,
@@ -333,8 +390,45 @@ def worker_commands(args):
         ]
         if args.lm_device:
             lm_worker.extend(["--device", args.lm_device])
+    elif lm == "nanovllm":
+        # The hand-written Qwen3.5 backbone with a captured HIP decode graph: one sequence.
+        # A pack-quantized checkpoint runs at the width it was written with; --bits only
+        # overrides the runtime packing of a bfloat16 checkpoint.
+        if args.bits not in (None, 4, 8, 16):
+            raise ValueError("--bits accepts 4, 8 or 16 for the captured-graph runtime")
+        if args.drafter or args.draft_text or args.draft_music:
+            # ``backend/pytorch/nanovllm/dspark.py`` runs a round correctly but not profitably
+            # on this card (the README has the numbers), so the worker takes no drafter.
+            log.warning(
+                "The captured-graph runtime decodes without the draft model; "
+                "--drafter and --draft-* have no effect with --lm-backend nanovllm"
+            )
+        lm_worker = [
+            args.ar_python,
+            "-m",
+            "acemusic.backend.pytorch.lm_nanovllm",
+            "--checkpoint",
+            str(args.target),
+        ]
+        if args.bits is not None:
+            lm_worker.extend(["--bits", str(args.bits)])
+        if args.lm_device:
+            lm_worker.extend(["--device", args.lm_device])
     else:
-        raise ValueError(f"Unsupported M1-Music language model backend: {lm}")
+        # --bits was resolved to a checkpoint directory above; the worker takes no width.
+        lm_worker = [
+            args.ar_python,
+            "-m",
+            "acemusic.backend.pytorch.lm",
+            "--checkpoint",
+            str(args.target),
+        ]
+        if args.kv_cache_memory_bytes is not None:
+            lm_worker.extend(["--kv-cache-memory-bytes", str(args.kv_cache_memory_bytes)])
+        if args.gpu_memory_utilization is not None:
+            lm_worker.extend(["--gpu-memory-utilization", str(args.gpu_memory_utilization)])
+        if args.drafter:
+            lm_worker.extend(["--drafter", str(args.drafter)])
     if audio == "cpp":
         # The audio program tokenizes with the language model's vocabulary, nothing more.
         audio_worker = [
@@ -403,11 +497,22 @@ def add_model_arguments(parser):
     )
     parser.add_argument(
         "--lm-backend",
-        choices=("mlx", "transformers", "cpp"),
+        choices=("mlx", "vllm", "transformers", "cpp", "nanovllm"),
         help="Language model runtime, chosen independently of --backend (Apple Silicon "
-        "defaults to MLX, the cpp audio backend to cpp; "
-        "transformers is a portable baseline on plain Transformers; cpp "
+        "defaults to MLX, the cpp audio backend to cpp, otherwise vLLM when the "
+        "worker environment has it and the captured-graph runtime nanovllm when it "
+        "does not; transformers is a portable baseline on plain Transformers; cpp "
         "samples on llama.cpp from MODELS/gguf)",
+    )
+    parser.add_argument(
+        "--kv-cache-memory-bytes",
+        type=int,
+        help="vLLM KV cache budget in bytes (default: sized to the GPU, which the audio models share)",
+    )
+    parser.add_argument(
+        "--gpu-memory-utilization",
+        type=float,
+        help="vLLM's share of the GPU (default: sized to the GPU, which the audio models share)",
     )
     parser.add_argument(
         "--staged",
@@ -415,17 +520,21 @@ def add_model_arguments(parser):
         help="finish and stop the language model before the audio models start, "
         "for a GPU that cannot hold both; audio is not streamed while tokens arrive",
     )
-    parser.add_argument("--audio-device", help="PyTorch device: mps or cpu")
+    parser.add_argument("--audio-device", help="PyTorch device, for example cuda, mps or cpu")
     parser.add_argument(
         "--lm-device",
-        help="Transformers baseline device: mps or cpu (default: mps when available)",
+        help="Transformers baseline device, for example cuda, mps or cpu "
+        "(default: the first available of cuda, mps, cpu)",
     )
     parser.add_argument(
         "--bits",
         type=int,
         choices=(4, 8, 16),
         help="LM weight precision (default: 4; cpp loads the smallest converted GGUF, "
-        "16 = F16, 8 = Q8_0, 4 = Q4_K_M; "
+        "16 = F16, 8 = Q8_0, 4 = Q4_K_M; nanovllm packs to 4 bits as it loads "
+        "and accepts 8 or 16 as well; vllm loads the compressed-tensors checkpoint "
+        "of that width, --target or MODELS/lm-int4 / lm-int8 (FP8 and MXFP8 through "
+        "--target), and BF16 without it; "
         "transformers runs BF16 only)",
     )
     parser.add_argument(

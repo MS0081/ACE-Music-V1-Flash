@@ -5,9 +5,7 @@ Run after cargo build: python src/tests/cli/service.py
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-import hashlib
 import os
-import threading
 from pathlib import Path
 import signal
 import shutil
@@ -23,7 +21,7 @@ import urllib.request
 import venv
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = Path(os.environ.get("ACEMUSIC_TEST_BINARY", ROOT / "target/debug/acemusic"))
+BINARY = ROOT / "target/debug/acemusic"
 FAKE = Path(__file__).with_name("fake_engine.py")
 
 
@@ -62,54 +60,6 @@ class ShutdownTest(unittest.TestCase):
         self.assertIsNone(premature, error.decode())
         self.assertEqual(child.returncode, 0, error.decode())
         self.assertFalse(json.loads(output)["running"])
-
-
-@unittest.skipUnless(sys.platform == "darwin", "Installed M1-Music paths require macOS")
-class InstalledIdentityTest(unittest.TestCase):
-    def test_foreign_service_is_never_mutated_and_invalid_data_root_is_reported(self):
-        with tempfile.TemporaryDirectory(prefix="m1-identity-test-") as tmp:
-            root = Path(tmp)
-            binary = root / "M1-Music.app/Contents/MacOS/acemusic"
-            binary.parent.mkdir(parents=True)
-            shutil.copy2(BINARY, binary)
-            data = root / "data"
-            identity = {"service": "acemusic", "product": "another-product", "instance": "foreign"}
-            posts = []
-            class Handler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    reply = identity if self.path == "/api/identity" else {"readiness": "ready", "running": [], "queued": []}
-                    self.send_response(200); self.end_headers()
-                    self.wfile.write(json.dumps(reply).encode())
-                def do_POST(self):
-                    posts.append(self.path)
-                    self.send_response(200); self.end_headers()
-                    self.wfile.write(b'{"shutting_down":true}')
-                def log_message(self, *_):
-                    pass
-            with HTTPServer(("127.0.0.1", 0), Handler) as server:
-                thread = threading.Thread(target=server.serve_forever)
-                thread.start()
-                try:
-                    env = dict(os.environ, HOME=tmp, M1_MUSIC_DATA_DIR=str(data),
-                               ACEMUSIC_HOST=f"http://127.0.0.1:{server.server_port}")
-                    def cli(*args, env=env):
-                        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=8)
-                    for command in (("service", "stop"), ("service", "start"), ("ps", "--json")):
-                        result = cli(*command)
-                        self.assertEqual(result.returncode, 1, result.stderr)
-                        self.assertIn("not this M1-Music instance", result.stderr)
-                    self.assertEqual(posts, [])
-                    identity.update(product="m1-music", instance=hashlib.sha256(str(data).encode()).hexdigest())
-                    result = cli("ps", "--json")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertTrue(json.loads(result.stdout)["running"])
-                    result = cli("ps", "--json", env=dict(env, M1_MUSIC_DATA_DIR="relative"))
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn("must be absolute", result.stderr)
-                    self.assertNotIn("panicked", result.stderr)
-                finally:
-                    server.shutdown()
-                    thread.join(timeout=5)
 
 
 class NativeService(unittest.TestCase):
@@ -321,8 +271,7 @@ class NativeService(unittest.TestCase):
 
     def test_applied_model_precision_is_saved_for_the_next_start(self):
         settings = self.root / "config/acemusic/settings.json"
-        self.assertEqual(self.call("/api/desktop", {"close_to_tray": True}), {"close_to_tray": False})
-        self.assertEqual(self.call("/api/desktop"), {"close_to_tray": False})
+        self.call("/api/desktop", {"close_to_tray": True})
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/api/model/initialize",
             data=json.dumps({"weight_bits": 16}).encode(),
@@ -332,8 +281,8 @@ class NativeService(unittest.TestCase):
             self.assertEqual(response.status, 202)
         self.wait(lambda: json.loads(settings.read_text()).get("mlx_bits") == 16)
         self.assertEqual(self.call("/api/info")["flash_precision"], "BF16")
-        # The retired preference is not saved by the legacy API.
-        self.assertNotIn("close_to_tray", json.loads(settings.read_text()))
+        # Other saved settings are kept.
+        self.assertTrue(json.loads(settings.read_text())["close_to_tray"])
 
     def test_restart_preserves_queued_song_without_running_it_at_another_depth(self):
         jobs = self.call("/api/sessions", dict(caption="Same depth", duration=10, batch=2))
@@ -463,11 +412,6 @@ class NativeService(unittest.TestCase):
         self.assertEqual(self.call(f"/api/sessions/{ids[1]}")["status"], "running")
         self.call(f"/api/sessions/{ids[2]}/stop", {})
         self.assertEqual(self.call(f"/api/sessions/{ids[2]}")["status"], "queued")
-        # An idle observation between queued groups is not a reservation: the
-        # scheduler may dispatch the next batch before our resume request.
-        # Wait for the other batch members to finish, then for the group to drain.
-        self.wait(lambda: all(self.call(f"/api/sessions/{key}")["status"] in ("complete", "stopped")
-                              for key in ids[1:]), 10)
         self.wait(lambda: not self.call("/api/info")["running"])
         self.call(f"/api/sessions/{ids[0]}/resume", {})
         self.wait(
@@ -679,6 +623,8 @@ class NativeService(unittest.TestCase):
             "ar-python": str(self.root / "ar python"),
             "audio-python": str(self.root / "audio python"),
             "commands": str(self.root / "commands.json"),
+            "kv-cache-memory-bytes": "1024",
+            "gpu-memory-utilization": "0.5",
         }
         for name, value in options.items():
             arguments.extend(["--" + name, value])
@@ -861,15 +807,11 @@ class NativeService(unittest.TestCase):
             stderr=self.log,
         )
         self.wait(lambda: self.call("/api/info")["readiness"] == "warming")
-        # Readiness 'warming' is announced before the worker children have
-        # necessarily spawned (notably with cold Python imports on macOS).
-        def worker_tree():
-            rows = subprocess.check_output(["ps", "-axo", "pid,ppid"], text=True).splitlines()[1:]
-            pairs = [tuple(map(int, row.split())) for row in rows]
-            children = [pid for pid, parent in pairs if parent == self.process.pid]
-            return children + [pid for pid, parent in pairs if parent in children]
-        self.wait(lambda: len(worker_tree()) >= 3, 30)
-        descendants = worker_tree()
+        rows = subprocess.check_output(["ps", "-axo", "pid,ppid"], text=True).splitlines()[1:]
+        pairs = [tuple(map(int, row.split())) for row in rows]
+        children = [pid for pid, parent in pairs if parent == self.process.pid]
+        self.assertEqual(len(children), 1)
+        descendants = children + [pid for pid, parent in pairs if parent in children]
         self.assertGreaterEqual(len(descendants), 3)
         self.process.kill()
         self.process.wait()
@@ -884,123 +826,6 @@ class NativeService(unittest.TestCase):
             return True
 
         self.wait(gone)
-
-    def fixture_cover_upload(self):
-        (self.root / "audio/fixture-cover").touch()
-        self.assertTrue(self.call("/api/cover/setup", {"folder":str(self.root / "fake-models")})["ready"])
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/library/upload", data=b"fixture audio",
-            headers={"X-Filename":"fixture.wav", "Content-Type":"application/octet-stream"})
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return json.load(response)["id"]
-
-    def fixture_score(self, key):
-        outcome = {}
-        def score():
-            try:
-                request = urllib.request.Request(
-                    f"http://127.0.0.1:{self.port}/api/sessions/{key}/score", data=b"{}",
-                    headers={"Content-Type":"application/json"})
-                with urllib.request.urlopen(request, timeout=15) as response:
-                    outcome["result"] = json.load(response)
-            except Exception as error:
-                outcome["error"] = error
-        thread = threading.Thread(target=score)
-        thread.start()
-        self.addCleanup(thread.join, 16)
-        self.wait(lambda: (self.root / "audio" / ("score-started-" + key)).exists())
-        return thread, outcome
-
-    def test_transcription_excludes_generation_profile_switch_and_source_deletion(self):
-        source = self.fixture_cover_upload()
-        other = self.fixture_cover_upload()
-        running = self.call("/api/sessions", {"caption":"Busy","duration":5})["id"]
-        self.wait(lambda: self.call("/api/info")["running"] == [running])
-        with self.assertRaises(urllib.error.HTTPError) as busy:
-            self.call(f"/api/sessions/{source}/score", {})
-        self.assertIn(b"queued songs", busy.exception.read())
-        self.call(f"/api/sessions/{running}/pause", {})
-        self.wait(lambda: not self.call("/api/info")["busy"])
-        thread, result = self.fixture_score(source)
-        try:
-            info = self.call("/api/info")
-            self.assertEqual(info["readiness"], "transcribing")
-            self.assertTrue(info["busy"])
-            for path, payload in (
-                ("/api/sessions", {"caption":"Blocked generation"}),
-                ("/api/profile", {}),
-                ("/api/model/wake", {}),
-                ("/api/model/initialize", {"weight_bits":8}),
-                ("/api/settings", {}),
-                ("/api/library", {"action":"delete_song","id":source}),
-                (f"/api/sessions/{other}/score", {}),
-                (f"/api/sessions/{source}/score", {}),
-            ):
-                with self.subTest(path=path):
-                    with self.assertRaises(urllib.error.HTTPError) as refused:
-                        self.call(path, payload)
-                    self.assertEqual(refused.exception.code, 400)
-                    self.assertNotIn(b"Install SheetSage2", refused.exception.read())
-            self.assertEqual(self.call(f"/api/sessions/{source}")["status"], "complete")
-        finally:
-            (self.root / "audio" / ("score-release-" + source)).touch()
-            thread.join(8)
-        self.assertFalse(thread.is_alive())
-        self.assertNotIn("error", result)
-        self.assertEqual(result["result"]["source"], "sheetsage2")
-        self.assertEqual(self.call("/api/info")["readiness"], "ready")
-        self.assertFalse(self.call("/api/info")["busy"])
-        thread, result = self.fixture_score(other)
-        try:
-            # A cached score remains readable while another song transcribes.
-            self.assertEqual(self.call(f"/api/sessions/{source}/score", {})["source"], "song")
-            (self.root / "audio" / ("score-fail-" + other)).touch()
-        finally:
-            (self.root / "audio" / ("score-release-" + other)).touch()
-            thread.join(8)
-        self.assertFalse(thread.is_alive())
-        self.assertIn("error", result)
-        self.assertEqual(self.call("/api/info")["readiness"], "ready")
-        self.call("/api/library", {"action":"delete_song","id":other})
-        self.assertTrue(self.call("/api/sessions", {"caption":"Works again","duration":0.1})["id"])
-
-    def test_shutdown_releases_transcription_without_waiting_for_score(self):
-        source = self.fixture_cover_upload()
-        thread, outcome = self.fixture_score(source)
-        self.assertEqual(self.call("/api/info")["readiness"], "transcribing")
-        start = time.monotonic()
-        self.call("/api/shutdown", {})
-        self.process.wait(timeout=10)
-        thread.join(8)
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(self.process.returncode, 0)
-        self.assertLess(time.monotonic()-start, 10)
-        self.assertIn("error", outcome)
-
-    def test_failed_audio_import_removes_only_its_own_temporary_files(self):
-        saved = self.fixture_cover_upload()
-        versions = self.root / "audio/versions"
-        before = {p.name for p in versions.iterdir()}
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/library/upload", data=b"fixture invalid audio",
-            headers={"X-Filename":"broken.wav", "Content-Type":"application/octet-stream"})
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(request, timeout=5)
-        self.assertIn(b"Fixture audio decode failed", error.exception.read())
-        self.assertEqual({p.name for p in versions.iterdir()}, before)
-        self.assertTrue((versions / saved / "audio.f32").is_file())
-
-    def test_cover_upload_body_limit(self):
-        # The body is rejected before looking up or changing a library session.
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/sessions/unknown/cover",
-            data=b"x" * 16_000_001,
-            headers={"Content-Type": "image/png"},
-        )
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(request, timeout=10)
-        self.assertEqual(error.exception.code, 400)
-        self.assertEqual(json.load(error.exception)["error"], "request too large")
 
     def test_errors_limits_static_and_invalid_metrics(self):
         with self.assertRaises(urllib.error.HTTPError) as error:

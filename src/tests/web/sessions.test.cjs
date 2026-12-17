@@ -350,7 +350,7 @@ function uploadPage() {
   const ctx = page(async () => json({ song: {} }));
   ctx.active.options = { upload: 'track.wav' };
   ctx.metadataCells = new Map(['bpm', 'keyscale', 'timesignature', 'duration', 'language'].map(key => [key, {}]));
-  Object.assign(ctx, { clock: String, rawABC: '', submitted: 0, requestScore() {}, setInterval, clearInterval, showModelReadiness() {}, waitForModel() {} });
+  Object.assign(ctx, { clock: String, rawABC: '', submitted: 0, requestScore() {} });
   vm.runInContext(section('function metaText(', 'function showLyrics(') +
     section('async function songScore(', 'async function showSongScore('), ctx);
   return ctx;

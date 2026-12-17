@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "M1-Music",
-  "version": "0.3.0",
-  "identifier": "com.braindumplabs.m1music",
+  "productName": "ACE Music",
+  "version": "0.3.1",
+  "identifier": "ai.acemusic.desktop",
   "build": {
     "frontendDist": "../launcher"
   },
@@ -23,15 +23,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": "all",
     "externalBin": ["binaries/acemusic"],
-    "icon": ["icons/icon.png", "icons/icon.icns"],
-    "macOS": { "minimumSystemVersion": "26.2" }
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" },
+      "nsis": { "installMode": "currentUser" }
+    }
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
-      "endpoints": ["https://github.com/MS0081/ACE-Music-V1-Flash/releases/latest/download/latest.json"]
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0QURFQzMwMkYzQkRBN0UKUldSKzJqc3ZNT3l0SkRIbXVWZkdJZEJhVmpVRUUxQllQek5lNUMrNGduam9xbjBleHVqYlREaDIK",
+      "endpoints": ["https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
     }
   }
 }

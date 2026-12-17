@@ -16,16 +16,24 @@ A cover keeps a song's melody and chords and changes everything else: style, ins
 
 The rest of this section does the same from the command line.
 
-**1. Install SheetSage2 and transcribe the song.** M1-Music uses its embedded Python 3.13 environment for [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong), with pinned compatible TorchAudio and MIDI dependencies. Request access to both Hugging Face repositories. The optional weights are CC BY-NC 4.0 (non-commercial); they are not part of the installer.
-
-Select SheetSage2 and MERT in the desktop setup, or run:
+**1. Install SheetSage2 and turn the song into a score.** [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) is downloaded and run by you; this repository does not include it. It needs access to its repository and to its [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) encoder on Hugging Face (about 2.7 GB together), Python 3.10 or 3.11 and FFmpeg. Its weights are CC BY-NC 4.0 (non-commercial). Keep it in a folder of its own, laid out as the page expects:
 
 ```sh
-acemusic setup --sheetsage2
-acemusic sheetsage2 /path/to/models/sheetsage2
+mkdir sheetsage2 && cd sheetsage2
+hf download m-a-p/SheetSage2 --local-dir SheetSage2
+hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong
+python3.11 -m venv .venv
+.venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt
+.venv/bin/python SheetSage2/infer.py song.mp3 --output cover-score
 ```
 
-The folder must contain the exact inventory-pinned model files. No other Python, virtual environment, manual pip installation or FFmpeg is needed for the supported waveform input. Full pinned model weights passed a real eight-second synthetic audio transcription on an M1 Mac mini (MPS); this is not a guarantee of longer-song accuracy. Transcription temporarily releases the generation models and restores them after completion, so wait for readiness before generating. Native Flash and YuE2 follow an editable ABC score; ACE-Step 1.5 supports audio covers without SheetSage2. Review any transcribed score before generating a cover.
+On Windows the same steps are `py -3.11 -m venv .venv`, `.venv\Scripts\pip install ...` and `.venv\Scripts\python SheetSage2\infer.py ...`.
+
+The service runs SheetSage2 in that environment, one process per song (`acemusic/cover/sheetsage2_runner.py`), so its dependencies never mix with this package's. On a GPU it needs memory beside the music models: about 6 GB peak on an H100 by SheetSage2's own measurement.
+
+On NVIDIA, install PyTorch from its CUDA index as the SheetSage2 card shows. On a Mac, PyTorch from PyPI works and `--device mps` uses the GPU: on an M5 Max a 60-second song took 9 to 11 s on Metal and 23 s on the CPU, after 3 to 23 s of loading, and both gave the same score (FFmpeg 7.0 from Homebrew).
+
+Full mode, as above, writes the score layout the model was trained on: a vocal and an instrumental voice, with chord names. Transcribing a song this model made gave back its own score in 30 of 31 vocal bars. `--melody-only` leaves the chords out, which gives the accompaniment more freedom. Listen to the song while you look over the score: transcription mistakes carry into the cover.
 
 **2. Generate the cover** from `cover-score/score.abc`:
 

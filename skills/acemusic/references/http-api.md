@@ -21,8 +21,8 @@ The service (`acemusic serve`, default `http://127.0.0.1:23765`) is what the pag
 | `GET /api/models/installed` | Checks the active models directory locally. Returns availability flags for `flash`, `step10`, and `yue2`. Each `step15` entry is an installed `[LM, DiT, VAE]` combination. |
 | `GET /api/settings` | `models`, `audio`: the folders in use |
 | `POST /api/settings` `{"models": DIR, "audio": DIR, "launch": {...}}` | Saves the folders and restarts the service on them (202). `launch` is optional and leaves the saved launch choices alone when absent: `{"mode": "auto"}` for the configuration chosen for the GPU, or `{"mode": "manual", ...}` with any of `precision`, `staged`, `low_vram`, `split_vocab`, `decoder_half`. An unknown field or a wrong type is refused. `GET /api/launch` reports the recommendation and what was applied. |
-| `GET /api/desktop` | Legacy compatibility: always `{"close_to_tray": false}` |
-| `POST /api/desktop` `{"close_to_tray": BOOL}` | Always returns false for the retired setting; does not save it |
+| `GET /api/desktop` | `close_to_tray`: what closing the desktop window does |
+| `POST /api/desktop` `{"close_to_tray": BOOL}` | Saves it to the settings file; the service is not restarted |
 | `GET /api/update` | `current` (this version), `auto` (check at start), `skipped` (a version the user skipped, or null), `checked` (whether this service has asked since it started); after a check also `latest`, `available`, `url` (the release page), `notes` and `error`. Does not reach the network |
 | `POST /api/update` `{"auto": BOOL, "skip": VERSION \| null, "check": true}` | Saves `auto` and `skip` to the settings file; with `check: true` asks GitHub for the newest release (the release's `latest.json`, else the latest-release API) and returns the new status |
 | `POST /api/model/initialize` `{"weight_bits": 4 \| 8 \| 16}` | Reloads the language model at another precision (MLX backend only; 202); the next start keeps it |

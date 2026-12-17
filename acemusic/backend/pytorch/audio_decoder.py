@@ -1,6 +1,7 @@
 """Decode audio latents to 48 kHz stereo with the native PyTorch spectral model."""
 
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -9,6 +10,9 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrize import remove_parametrizations
 
+from ...host.accelerator import is_gpu_type
+from . import compiled
+from .compiled import Compiled
 from .audio_decoder_model import SnakeBeta1d, SnakeBeta2d, SpecDecoder, istft_center_true
 
 
@@ -69,11 +73,27 @@ class AceMusicFlashAudioDecoder:
         _load_folded(self.model, assets / "weights.safetensors")
         self.window = torch.hann_window(config.get("fft_size", 4096)).to(self.device)
         self.model.requires_grad_(False).eval()
-        # Keep the validated macOS spectral decoder precision unchanged.
-        self.half = False
+        # The network runs in float16 on CUDA (and Moore Threads' MUSA) and on Intel GPUs by
+        # default. On CUDA that is about 2.5 times faster with half the weights and activations,
+        # 54 dB from the float32 output on a test window; on an Intel Arc iGPU a 30 s song
+        # decoded in 35 s instead of 51 s, 55 dB from the float32 output.
+        # ACEMUSIC_DECODER_HALF=0 keeps it in float32. The inverse STFT stays float32.
+        gpu = is_gpu_type(self.device.type) or self.device.type == "xpu"
+        self.half = gpu and os.environ.get("ACEMUSIC_DECODER_HALF", "1") == "1"
+        # Convert before the upload: converting on the GPU holds the float32 weights there
+        # too, which put an 8 GB card over the low-VRAM cap of 3.5 GiB while it loaded.
+        if self.half:
+            self.model.half()
         self.model.to(self.device)
         self.chunk = config.get("chunk_frames", 128)
-        self.forward = self.model
+        # TorchInductor by default (compiled.py, ACEMUSIC_COMPILE=0 to turn it off). Every
+        # chunk but a short song's only one has chunk_frames frames, so the network is
+        # compiled for that shape alone.
+        self.forward = (
+            Compiled(self.model, "audio decoder", dynamic=False)
+            if compiled.enabled(self.device, default=True)
+            else self.model
+        )
         self.overlap = config.get("chunk_overlap", 32)
         self.samples_per_latent = config.get("samples_per_latent", 1920)
 

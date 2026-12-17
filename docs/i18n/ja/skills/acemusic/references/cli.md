@@ -11,14 +11,14 @@
 共通の動作については、[サービスガイド](service.md)と[ワークフロー](workflows.md)を参照してください。
 
 ```text
-M1-Music: songs on this Mac
+ACE Music V1 Flash: songs on this computer
 
 Usage: acemusic [COMMAND]
 
 Commands:
   setup       Prepare the shared Python environment with uv; does not start models
   hardware    Show this computer's GPU and the launch configuration chosen for it
-  update      Check whether a newer release of M1-Music is published
+  update      Check whether a newer release of ACE Music is published
   download    Download the model files this computer's configuration loads
   serve       Run the resident service in the foreground
   service     Start or stop the resident model service
@@ -66,8 +66,8 @@ Options:
       --sheetsage2             Include SheetSage2 and MERT for covers (non-commercial)
       --models <models>        Folder to download into; defaults to the saved models folder
       --source <source>        Where to download from; auto takes Hugging Face when it answers, else ModelScope [default: auto] [possible values: auto, huggingface, modelscope]
-      --precision <precision>  MLX weight precision instead of the recommended choice [possible values: bf16, int8, int4]
-      --with-drafter           Include the compatible full DSpark drafter for Flash MLX
+      --precision <precision>  Language model precision instead of the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
+      --with-drafter           Enable DSpark for the selected LM; prepare the vLLM music drafter locally
   -h, --help                   Print help
 ```
 
@@ -91,7 +91,7 @@ Options:
 ## update
 
 ```text
-Check whether a newer release of M1-Music is published
+Check whether a newer release of ACE Music is published
 
 Usage: acemusic update [OPTIONS]
 
@@ -120,7 +120,7 @@ Options:
       --sheetsage2             Include SheetSage2 and MERT for covers (non-commercial)
       --models <models>        Folder to download into; defaults to the saved models folder
       --source <source>        Where to download from; auto takes Hugging Face when it answers, else ModelScope [default: auto] [possible values: auto, huggingface, modelscope]
-      --precision <precision>  MLX weight precision instead of the recommended choice [possible values: bf16, int8, int4]
+      --precision <precision>  Language model precision instead of the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
       --dry-run                Show what would be downloaded and stop
   -h, --help                   Print help
 ```
@@ -152,7 +152,7 @@ Options:
       --backend <backend>
           Audio backend; cpp renders audio in C++ [possible values: mlx, pytorch, cpp]
       --lm-backend <lm-backend>
-          Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives [possible values: mlx, transformers, cpp]
+          Language model runtime; vLLM where installed, else the captured-graph runtime on an AMD GPU [possible values: mlx, vllm, transformers, cpp, nanovllm]
       --lora <lora>
           Local LoRA .safetensors file or adapter folder
       --lora-scale <lora-scale>
@@ -160,11 +160,13 @@ Options:
       --loop-depth <loop-depth>
           Recurrent-block passes per token: 1, 2 (default), or 3
       --bits <bits>
-          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX and C++ defaults to 4. [possible values: 4, 8, 16]
+          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX, C++ and the captured-graph runtime default to 4; the captured-graph runtime follows a compressed-tensors checkpoint instead, when the model directory holds one; vLLM loads the compressed-tensors checkpoint of that width (--target, or MODELS/lm-int4 / lm-int8) [possible values: 4, 8, 16]
       --draft-text <draft-text>
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
           Draft proposals per round for music tokens; 0 disables drafting
+      --precision <precision>
+          vLLM language model precision; defaults to the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
       --staged
           Unload LM before audio inference; disables streaming overlap
       --fixed-window
@@ -182,15 +184,19 @@ Options:
       --out <out>
           Audio and song-library directory
       --audio-device <audio-device>
-          PyTorch device: mps, cpu or auto [possible values: mps, cpu, auto]
+          PyTorch device, e.g. cuda, mps or cpu
       --lm-device <lm-device>
-          Transformers device: mps, cpu or auto [possible values: mps, cpu, auto]
+          Transformers baseline device; defaults to cuda, mps, then cpu
       --ar-python <ar-python>
           Python interpreter for the LM worker
       --audio-python <audio-python>
           Python interpreter for audio workers
       --commands <commands>
           JSON file with custom worker commands
+      --kv-cache-memory-bytes <kv-cache-memory-bytes>
+          vLLM KV cache budget (default: sized to the GPU)
+      --gpu-memory-utilization <gpu-memory-utilization>
+          vLLM startup free-memory share
       --upstream-port <upstream-port>
           Proxy an existing loopback tunnel
   -h, --help
@@ -247,7 +253,7 @@ Options:
       --backend <backend>
           Audio backend; cpp renders audio in C++ [possible values: mlx, pytorch, cpp]
       --lm-backend <lm-backend>
-          Language model runtime; MLX on Apple Silicon, Transformers or C++ as alternatives [possible values: mlx, transformers, cpp]
+          Language model runtime; vLLM where installed, else the captured-graph runtime on an AMD GPU [possible values: mlx, vllm, transformers, cpp, nanovllm]
       --lora <lora>
           Local LoRA .safetensors file or adapter folder
       --lora-scale <lora-scale>
@@ -255,11 +261,13 @@ Options:
       --loop-depth <loop-depth>
           Recurrent-block passes per token: 1, 2 (default), or 3
       --bits <bits>
-          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX and C++ defaults to 4. [possible values: 4, 8, 16]
+          LM precision. ACE-Step 1.5 and YuE2 on MLX automatically select 4 or 8 bits. Flash on MLX, C++ and the captured-graph runtime default to 4; the captured-graph runtime follows a compressed-tensors checkpoint instead, when the model directory holds one; vLLM loads the compressed-tensors checkpoint of that width (--target, or MODELS/lm-int4 / lm-int8) [possible values: 4, 8, 16]
       --draft-text <draft-text>
           Draft proposals per round for text tokens; 0 disables drafting
       --draft-music <draft-music>
           Draft proposals per round for music tokens; 0 disables drafting
+      --precision <precision>
+          vLLM language model precision; defaults to the choice for this GPU [possible values: bf16, int8, int4, fp8, mxfp8]
       --staged
           Unload LM before audio inference; disables streaming overlap
       --fixed-window
@@ -277,15 +285,19 @@ Options:
       --out <out>
           Audio and song-library directory
       --audio-device <audio-device>
-          PyTorch device: mps, cpu or auto [possible values: mps, cpu, auto]
+          PyTorch device, e.g. cuda, mps or cpu
       --lm-device <lm-device>
-          Transformers device: mps, cpu or auto [possible values: mps, cpu, auto]
+          Transformers baseline device; defaults to cuda, mps, then cpu
       --ar-python <ar-python>
           Python interpreter for the LM worker
       --audio-python <audio-python>
           Python interpreter for audio workers
       --commands <commands>
           JSON file with custom worker commands
+      --kv-cache-memory-bytes <kv-cache-memory-bytes>
+          vLLM KV cache budget (default: sized to the GPU)
+      --gpu-memory-utilization <gpu-memory-utilization>
+          vLLM startup free-memory share
   -h, --help
           Print help
 
@@ -670,7 +682,7 @@ Check or configure SheetSage2
 Usage: acemusic sheetsage2 [OPTIONS] [folder]
 
 Arguments:
-  [folder]  Folder containing pinned SheetSage2/ and MERT-v2-FullSong/ model files
+  [folder]  Folder containing SheetSage2/, MERT-v2-FullSong/ and .venv/
 
 Options:
       --json   Print one JSON result

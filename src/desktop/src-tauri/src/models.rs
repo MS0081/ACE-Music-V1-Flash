@@ -110,7 +110,7 @@ fn wanted(request: &Request) -> Result<Wanted> {
         }
     };
     let plan = acemusic::plan::recommend(&acemusic::hardware::detect());
-    let runtime = plan.as_ref().map_or(Runtime::Mlx, |plan| plan.runtime);
+    let runtime = plan.as_ref().map_or(Runtime::Vllm, |plan| plan.runtime);
     let precision = request
         .precision
         .as_deref()
@@ -251,7 +251,6 @@ pub struct Status {
 pub struct Downloads {
     pub status: Mutex<Status>,
     cancel: AtomicBool,
-    exiting: AtomicBool,
 }
 
 impl Downloads {
@@ -259,21 +258,18 @@ impl Downloads {
     pub fn start(self: &Arc<Self>, request: Request) {
         {
             let mut status = self.status.lock().unwrap();
-            if status.running || self.exiting.load(Ordering::Acquire) {
+            if status.running {
                 return;
             }
-            self.cancel.store(false, Ordering::Release);
             *status = Status {
                 running: true,
                 ..Status::default()
             };
         }
+        self.cancel.store(false, Ordering::Relaxed);
         let downloads = self.clone();
         std::thread::spawn(move || {
             let result = wanted(&request).and_then(|wanted| {
-                if wanted.extra.sheetsage2 && !acemusic::addons::sheet_runtime_available() {
-                    anyhow::bail!("SheetSage2 is not compatible with the current M1-Music Python 3.13 runtime. Model download is blocked; no separate Python environment will be installed.");
-                }
                 downloads.status.lock().unwrap().path = Some(wanted.root.clone());
                 let mut progress =
                     |state: &Progress| downloads.status.lock().unwrap().progress = state.clone();
@@ -323,54 +319,13 @@ impl Downloads {
 
     /// Ask the running download to stop; what arrived is kept for the next one.
     pub fn stop(&self) {
-        self.cancel.store(true, Ordering::Release);
-    }
-
-    pub fn stop_for_exit(&self) -> Result<()> {
-        {
-            let _status = self.status.lock().unwrap();
-            self.exiting.store(true, Ordering::Release);
-            self.stop();
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while self.status.lock().unwrap().running {
-            if std::time::Instant::now() >= deadline {
-                anyhow::bail!(
-                    "A model download or setup task has not stopped yet; retry closing once it finishes."
-                );
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        Ok(())
-    }
-
-    pub fn cancel_exit(&self) {
-        self.exiting.store(false, Ordering::Release);
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exiting_waits_for_download_cleanup() {
-        let downloads = Arc::new(Downloads::default());
-        downloads.status.lock().unwrap().running = true;
-        let worker = downloads.clone();
-        let thread = std::thread::spawn(move || {
-            while !worker.cancel.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            worker.status.lock().unwrap().running = false;
-        });
-        downloads.stop_for_exit().unwrap();
-        thread.join().unwrap();
-        assert!(downloads.exiting.load(Ordering::Acquire));
-        assert!(!downloads.status.lock().unwrap().running);
-        downloads.cancel_exit();
-        assert!(!downloads.exiting.load(Ordering::Acquire));
-    }
 
     // Run the test binary under Contents/MacOS with a disposable HOME and
     // the built app's Resources. No model weights or live service required.

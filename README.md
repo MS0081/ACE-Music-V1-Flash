@@ -1,29 +1,3 @@
-# M1-Music — Apple Silicon product branch
-
-M1-Music is the macOS ARM64 desktop product based on [ACE Music](https://acemusic.ai)
-v1 Flash and the additional supported music engines. The desktop application is intended to use
-its own Python 3.13, MLX/Metal, PyTorch MPS and CPU fallback. The current release
-candidate requires macOS 26.2 or later; release acceptance is still in progress.
-
-Use the M1-Music desktop installer once it has passed acceptance. The developer
-CLI installer `src/tools/install.sh --archive FILE` accepts only a local
-archive with its sibling SHA-256 file and does not install Python or models.
-The optional SheetSage2 cover feature uses the shared Python 3.13 lock; real
-noncommercial transcription has been verified on an Apple M1 with 16 GiB.
-No separate environment is installed. Model weights are not bundled in the app.
-Follow the [Flash Community License](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE),
-including its conditions on music generation services. SheetSage2 model weights
-are restricted to noncommercial use.
-
-The original ACE upstream documentation below is retained for model attribution
-and technical background. Its Linux, Windows, CUDA, ROCm, MUSA and vLLM
-installation and execution instructions are not supported by the M1-Music
-product branch. Do not follow them to set up M1-Music.
-
----
-
-## Upstream ACE Music Flash documentation (reference)
-
 <p align="center"><img src="docs/images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>
@@ -192,6 +166,7 @@ In Claude Code: `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then `/p
 | --- | --- |
 | [Install and models](docs/INSTALL.md) | every machine and precision, the 8 GB mode, installing from source, where the models go |
 | [Optional audio.cpp backend](docs/AUDIOCPP.md) | local GGUF models for music, speech and sound effects, build selection and rollback |
+| [Moore Threads GPUs](docs/MUSA.md) | preparing a MUSA environment by hand: PyTorch, vLLM and MATE, and the precisions the card runs |
 | [Command line](docs/CLI.md) and the [command reference](skills/acemusic/references/cli.md) | every command by task, and every option |
 | [App guide](docs/APP.md) and [desktop client](docs/desktop.md) | the page and the desktop app: making, editing and covering songs, the library, settings |
 | [HTTP API](docs/API.md) | every request the service accepts, with examples |
@@ -200,6 +175,7 @@ In Claude Code: `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`, then `/p
 | [How it works](docs/HOW_IT_WORKS.md) | the three models, the looped transformer, streaming |
 | [Results](docs/RESULTS.md) and [reproducing them](docs/REPRODUCE.md) | every quality and speed table, the YuE2 paper's rows, prompts, seeds and scorers |
 | [Benchmark your machine](docs/PROFILE.md) | `acemusic profile` and how to read it |
+| [Hygon DCU](docs/HYGON_DCU.md) | preparing a DTK environment by hand: PyTorch, Triton and vLLM, and the precisions the card runs |
 | [Development](docs/DEVELOPMENT.md) | building from source, the folders, tests and the internal interfaces |
 | [Acknowledgements and third-party code](docs/ACKNOWLEDGEMENTS.md) | the work this model builds on, and the licences of the code it includes |
 

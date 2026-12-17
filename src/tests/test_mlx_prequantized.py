@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from acemusic.backend import checkpoint_scheme, mlx_checkpoint_bits, mlx_language_model
+from acemusic.backend import checkpoint_scheme, mlx_checkpoint_bits, mlx_language_model, vllm_checkpoint
 
 
 def checkpoint(directory, **config):
@@ -29,10 +29,12 @@ class MlxPrequantized(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "--bits 8"):
                     mlx_checkpoint_bits(path, bits)
 
-    def test_mlx_checkpoint_is_identified(self):
+    def test_vllm_refuses_an_mlx_checkpoint(self):
         with TemporaryDirectory() as directory:
             path = checkpoint(directory, quantization={"group_size": 64, "bits": 4, "mode": "affine"})
             self.assertEqual(checkpoint_scheme(path), "mlx")
+            with self.assertRaisesRegex(ValueError, "MLX-quantized"):
+                vllm_checkpoint(Path(directory), path, 4)
 
     def test_the_worker_loads_the_folder_quantized_for_its_width(self):
         with TemporaryDirectory() as directory:

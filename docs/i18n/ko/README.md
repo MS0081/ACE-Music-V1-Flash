@@ -1,5 +1,3 @@
-> **M1-Music 제품 브랜치(macOS ARM64 전용):** 정식 출시 검증 중이며 앱 내장 Python 3.13을 사용합니다. 아래는 업스트림 ACE 참고 자료입니다. Linux, Windows, CUDA, ROCm, MUSA, vLLM 설치 및 실행 절차는 이 제품에 적용되지 않으므로 별도 환경을 설치하지 마세요.
-
 <p align="center"><img src="../../images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>
@@ -175,6 +173,7 @@ Claude Code에서는 `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`를 �
 | --- | --- |
 | [설치와 모델](docs/INSTALL.md) | 기기별 지원 사항과 정밀도, 8 GB 모드, 소스에서 설치하는 방법, 모델 저장 위치 |
 | [선택형 audio.cpp 백엔드](docs/AUDIOCPP.md) | 음악, 음성 합성, 효과음용 로컬 GGUF 모델과 버전 전환 |
+| [Moore Threads GPU](docs/MUSA.md) | MUSA 환경을 직접 준비하는 방법: PyTorch, vLLM, MATE와 이 카드가 지원하는 정밀도 |
 | [명령줄](docs/CLI.md)과 [명령 참조](skills/acemusic/references/cli.md) | 작업별 전체 명령과 모든 옵션 |
 | [앱 가이드](docs/APP.md)와 [데스크톱 클라이언트](docs/desktop.md) | 웹 페이지와 데스크톱 앱: 곡 생성, 편집, 커버 만들기, 라이브러리, 설정 |
 | [HTTP API](docs/API.md) | 서비스가 받는 모든 요청과 예시 |
@@ -183,6 +182,7 @@ Claude Code에서는 `/plugin marketplace add ACE-Music/ACE-Music-V1-Flash`를 �
 | [작동 방식](docs/HOW_IT_WORKS.md) | 세 모델, 루프형 트랜스포머, 스트리밍 |
 | [결과](docs/RESULTS.md)와 [결과 재현](docs/REPRODUCE.md) | 모든 품질·속도 표, YuE2 논문의 행, 프롬프트, 시드, 평가 도구 |
 | [컴퓨터 성능 측정](docs/PROFILE.md) | `acemusic profile` 사용법과 결과를 읽는 방법 |
+| [Hygon DCU](docs/HYGON_DCU.md) | DTK 환경을 직접 준비하는 방법: PyTorch, Triton, vLLM과 이 카드가 지원하는 정밀도 |
 | [개발](docs/DEVELOPMENT.md) | 소스에서 빌드하는 방법, 폴더 구조, 테스트, 내부 인터페이스 |
 | [감사의 글과 서드파티 코드](docs/ACKNOWLEDGEMENTS.md) | 이 모델의 기반이 된 연구와 프로젝트, 포함된 코드의 라이선스 |
 

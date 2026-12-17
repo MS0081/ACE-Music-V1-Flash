@@ -10,6 +10,8 @@ mod profile;
 mod proxy;
 mod store;
 mod web_files;
+#[cfg(windows)]
+mod windows_job;
 
 use anyhow::{Context, Result, bail};
 use clap::ArgMatches;
@@ -53,57 +55,12 @@ pub struct App {
     admission: Mutex<()>,
     /// An assigned group owns the workers until idle, even if one member has already paused.
     assigned: AtomicBool,
-    /// One transcription reserves the Apple unified-memory device and its source song.
-    transcribing: Mutex<Option<String>>,
     assigned_jobs: Mutex<Vec<String>>,
     closing: AtomicBool,
     restart: AtomicBool,
 }
 
-/// Drop on success, error or disconnect. Never hold admission during inference.
-struct TranscriptionLease<'a>(&'a Mutex<Option<String>>);
-
-impl Drop for TranscriptionLease<'_> {
-    fn drop(&mut self) {
-        *self.0.lock().unwrap() = None;
-    }
-}
-
 impl App {
-    fn transcription_active(&self) -> bool {
-        self.transcribing.lock().unwrap().is_some()
-    }
-
-    fn begin_transcription(&self, id: &str) -> Result<(TranscriptionLease<'_>, Job)> {
-        let _admission = self.admission.lock().unwrap();
-        if self.closing.load(Ordering::Acquire) || self.restart.load(Ordering::Acquire) {
-            bail!("Service is shutting down");
-        }
-        if self.transcription_active() {
-            bail!("A song is being transcribed; wait until it finishes");
-        }
-        if self.profiles.lock().unwrap().active() {
-            bail!("A performance profile is running");
-        }
-        match self.info.lock().unwrap()["readiness"].as_str() {
-            Some("cold" | "ready") => {}
-            _ => bail!("The models are not ready for transcription"),
-        }
-        if self.assigned.load(Ordering::Acquire)
-            || !self.current_group()?.is_empty()
-            || self.store.lock().unwrap().jobs()?.iter().any(|job| job.enqueued)
-        {
-            bail!("Wait for queued songs to finish before transcription");
-        }
-        // Re-read under admission, in case the source was deleted by another client.
-        let job = self.store.lock().unwrap().get(id)?;
-        if !matches!(job.status.as_str(), "complete" | "stopped") || job.samples == 0 {
-            bail!("Wait until the song has finished");
-        }
-        *self.transcribing.lock().unwrap() = Some(id.into());
-        Ok((TranscriptionLease(&self.transcribing), job))
-    }
-
     fn engine(&self) -> &Engine {
         self.engine
             .get()
@@ -231,10 +188,6 @@ impl App {
         if self.profiles.lock().unwrap().active() {
             info["readiness"] = json!("profiling");
         }
-        if self.transcription_active() {
-            info["readiness"] = json!("transcribing");
-            info["busy"] = json!(true);
-        }
         // The listener can still answer while the old executor shuts down.
         // Its intentional disconnect says nothing about the incoming model.
         if self.restart.load(Ordering::Acquire) {
@@ -251,9 +204,6 @@ impl App {
     fn require_ready(&self) -> Result<()> {
         if self.closing.load(Ordering::Acquire) {
             bail!("Service is shutting down");
-        }
-        if self.transcription_active() {
-            bail!("A song is being transcribed; wait until it finishes");
         }
         if self.profiles.lock().unwrap().active() {
             bail!("A performance profile is running");
@@ -558,8 +508,7 @@ impl App {
         drop(info);
         if model == "audiocpp" {
             if self.launch["audiocpp"] != job.options["audiocpp"]
-                || self.launch["audiocpp_version"] != job.options["audiocpp_version"]
-            {
+                || self.launch["audiocpp_version"] != job.options["audiocpp_version"] {
                 bail!("Select the original audio.cpp model before resuming this song");
             }
             return Ok(());
@@ -763,18 +712,18 @@ fn serve_once(
         .or_else(|| url::Url::parse(&address::from_environment()?).ok()?.port());
     let listener = match named {
         Some(port) => std::net::TcpListener::bind(("127.0.0.1", port)).with_context(|| {
-            format!("Port {port} is in use by another program or another M1-Music service")
+            format!("Port {port} is in use by another program or another ACE Music service")
         })?,
         None => {
             let mut bound = None;
-            for port in address::default_port()..address::default_port() + address::PORT_SPAN {
+            for port in address::DEFAULT_PORT..address::DEFAULT_PORT + address::PORT_SPAN {
                 match std::net::TcpListener::bind(("127.0.0.1", port)) {
                     Ok(listener) => {
                         bound = Some(listener);
                         break;
                     }
                     Err(_) if address::is_acemusic(&address::url(port)) => bail!(
-                        "An M1-Music service is already running at {}",
+                        "An ACE Music service is already running at {}",
                         address::url(port)
                     ),
                     Err(_) => {
@@ -785,8 +734,8 @@ fn serve_once(
             bound.with_context(|| {
                 format!(
                     "No free port from {} to {}; choose one with --port",
-                    address::default_port(),
-                    address::default_port() + address::PORT_SPAN - 1
+                    address::DEFAULT_PORT,
+                    address::DEFAULT_PORT + address::PORT_SPAN - 1
                 )
             })?
         }
@@ -807,12 +756,10 @@ fn serve_once(
     let _announced = Announced;
     let saved = saved_settings();
     let cwd = std::env::current_dir()?;
-    let default_root = acemusic::m1_paths::data_root()
-        .or_else(|| {
-            cwd.ancestors()
-                .find(|p| p.join("acemusic").is_dir())
-                .map(Path::to_path_buf)
-        })
+    let default_root = cwd
+        .ancestors()
+        .find(|p| p.join("acemusic").is_dir())
+        .map(Path::to_path_buf)
         .unwrap_or_else(|| {
             std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
@@ -906,6 +853,7 @@ fn serve_once(
     }
     let runtime = acemusic::runtime::Launch::resolve(&launch_options, &saved["launch"]);
     let mlx = runtime.executor == acemusic::runtime::Profile::Mlx;
+    let vllm = runtime.executor == acemusic::runtime::Profile::Step15Vllm;
     if selection.any()
         && !mlx
         && (launch_options["backend"] == "mlx" || launch_options["lm-backend"] == "mlx")
@@ -947,8 +895,12 @@ fn serve_once(
             || ((selection.yue2 || selection.step10)
                 && (given("lm-device") || given("lm-backend") || given("staged")))
             || (given("bits") && (!mlx || selection.step10))
+            || (vllm && given("staged"))
             || other("backend", if mlx { "mlx" } else { "pytorch" })
-            || other("lm-backend", if mlx { "mlx" } else { "transformers" }))
+            || (!vllm
+                && (other("lm-backend", if mlx { "mlx" } else { "transformers" })
+                    || given("kv-cache-memory-bytes")
+                    || given("gpu-memory-utilization"))))
     {
         bail!(
             "Incompatible launch flags. Use MLX on Apple silicon or PyTorch. Only ACE-Step 1.5 accepts a separate LM backend. --bits selects the MLX LM precision."
@@ -968,14 +920,27 @@ fn serve_once(
     let mut chosen = launch::decide(
         &hardware,
         &launch::Flags {
+            precision: options
+                .get_one::<String>("precision")
+                .and_then(|text| acemusic::plan::Precision::parse(text)),
             bits: given("bits"),
             mlx_bits: acemusic::models::saved_mlx_width(&saved),
             target: options.get_one::<String>("target").map(PathBuf::from),
+            explicit_drafter: given("drafter"),
+            music_drafter_target: saved["music_drafter_target"].as_str().map(PathBuf::from),
             staged: options.get_flag("staged"),
+            kv_cache: given("kv-cache-memory-bytes"),
+            gpu_memory_utilization: given("gpu-memory-utilization"),
+            explicit_device: given("audio-device") || given("lm-device"),
+            // The plan describes MLX on Apple silicon, and elsewhere vLLM with the PyTorch
+            // audio models.
             other_runtime: audio_cpp
                 || given("commands")
-                || other("backend", "mlx")
-                || other("lm-backend", "mlx"),
+                || if hardware.unified_memory {
+                    other("backend", "mlx") || other("lm-backend", "mlx")
+                } else {
+                    given("bits") || other("backend", "pytorch") || other("lm-backend", "vllm")
+                },
         },
         &saved["launch"],
         &models,
@@ -999,10 +964,11 @@ fn serve_once(
             recipe.vae.into(),
         ];
         chosen.environment.clear();
-        chosen.staged = options.get_flag("staged")
-            || chosen.report["applied"]["low_vram"] == true
-            || (mlx && chosen.staged)
-            || (auto_mlx && hardware.ram_bytes.is_some_and(|ram| ram < 24 << 30));
+        chosen.staged = !vllm
+            && (options.get_flag("staged")
+                || chosen.report["applied"]["low_vram"] == true
+                || (mlx && chosen.staged)
+                || (auto_mlx && hardware.ram_bytes.is_some_and(|ram| ram < 24 << 30)));
         chosen.report["applied"] = json!({"staged":chosen.staged});
         chosen.report["model"] = json!(acemusic::addons::STEP_MODEL);
         chosen.report["step_lm"] = json!(recipe.lm);
@@ -1034,16 +1000,16 @@ fn serve_once(
                 .arguments
                 .extend(["--backend".into(), backend.into()]);
         }
+        if vllm && !given("lm-backend") {
+            chosen
+                .arguments
+                .extend(["--lm-backend".into(), "vllm".into()]);
+        }
         if mlx && !selection.step10 {
             let explicit = options.get_one::<String>("bits");
             let bits = explicit.map(String::as_str).unwrap_or_else(|| {
                 if auto_mlx {
-                    launch::music_mlx_bits(
-                        step.map(|r| r.lm),
-                        chosen.staged,
-                        hardware.ram_bytes,
-                        hardware.gpu().and_then(|gpu| gpu.free_bytes),
-                    )
+                    launch::music_mlx_bits(step.map(|r| r.lm), chosen.staged, hardware.ram_bytes)
                 } else {
                     "4"
                 }
@@ -1156,7 +1122,6 @@ fn serve_once(
         settings: Mutex::new(json!({"models":models,"audio":out})),
         admission: Mutex::new(()),
         assigned: AtomicBool::new(false),
-        transcribing: Mutex::new(None),
         assigned_jobs: Mutex::new(Vec::new()),
         closing: AtomicBool::new(false),
         restart: AtomicBool::new(false),
@@ -1187,6 +1152,12 @@ fn serve_once(
         if let Some(value) = options.get_one::<String>(name) {
             arguments.extend([format!("--{name}"), value.clone()]);
         }
+    }
+    if let Some(value) = options.get_one::<u64>("kv-cache-memory-bytes") {
+        arguments.extend(["--kv-cache-memory-bytes".into(), value.to_string()]);
+    }
+    if let Some(value) = options.get_one::<f64>("gpu-memory-utilization") {
+        arguments.extend(["--gpu-memory-utilization".into(), value.to_string()]);
     }
     arguments.extend(chosen.arguments);
     if staged {

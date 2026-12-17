@@ -8,13 +8,6 @@ use std::{env, fs, net::TcpListener, path::PathBuf, time::Duration};
 
 /// Unassigned at IANA and outside the ranges operating systems hand out to clients.
 pub const DEFAULT_PORT: u16 = 23765;
-pub fn default_port() -> u16 {
-    if crate::m1_paths::installed() {
-        23810
-    } else {
-        DEFAULT_PORT
-    }
-}
 /// How many ports from the default one a service without a given port may try.
 pub const PORT_SPAN: u16 = 20;
 
@@ -24,15 +17,13 @@ pub fn url(port: u16) -> String {
 
 fn home() -> PathBuf {
     env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The folder of settings.json and service.log.
 pub fn config_dir() -> PathBuf {
-    if let Some(root) = crate::m1_paths::data_root() {
-        return root.join("config");
-    }
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
@@ -43,6 +34,7 @@ fn state_path() -> PathBuf {
     config_dir().join("service.json")
 }
 
+#[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     // kill takes zero and negative numbers as process groups, never as one process.
     let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
@@ -51,6 +43,79 @@ fn process_alive(pid: u32) -> bool {
     // Signal 0 checks existence; a process of another user answers EPERM and exists.
     let answered = unsafe { libc::kill(pid, 0) } == 0;
     answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let known = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        known && code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// Windows cannot replace acemusic.exe until the original service process
+/// exits. Pin its identity before requesting a graceful shutdown. The listener
+/// may close before the scheduler and profiling threads finish.
+#[cfg(windows)]
+pub fn stop_and_wait(
+    pid: u32,
+    timeout: Duration,
+    stop: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, bail};
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
+    };
+
+    // Read and wait only. Never terminate the service or wait on a reused PID.
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let raw = unsafe { OpenProcess(access, 0, pid) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error()).context("Open ACE Music service for update");
+    }
+    // SAFETY: OpenProcess gave us a new, non-inheritable handle. Keep it
+    // alive during both the stop request and the exit-code check.
+    let _process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let result = stop();
+    let millis = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    match unsafe { WaitForSingleObject(raw, millis) } {
+        WAIT_OBJECT_0 => {
+            let mut code = 0;
+            if unsafe { GetExitCodeProcess(raw, &mut code) } == 0 {
+                return Err(std::io::Error::last_os_error()).context("Read service exit code");
+            }
+            // The shutdown reply can be lost while the process is exiting.
+            // Only a confirmed, clean exit can supersede a CLI transport error.
+            if code != 0 {
+                result?;
+                bail!("ACE Music service exited with code {code}");
+            }
+            Ok(())
+        }
+        WAIT_TIMEOUT => {
+            result?;
+            bail!("ACE Music service has not exited yet");
+        }
+        _ => Err(std::io::Error::last_os_error()).context("Wait for ACE Music service exit"),
+    }
 }
 
 /// The process of the running service that announced itself, if it still exists.
@@ -105,11 +170,7 @@ pub fn is_acemusic(address: &str) -> bool {
         .ok()
         .filter(|response| response.status().is_success())
         .and_then(|mut response| response.body_mut().read_json::<Value>().ok())
-        .is_some_and(|reply| {
-            reply["service"] == "acemusic"
-                && crate::m1_paths::instance()
-                    .is_none_or(|id| reply["product"] == "m1-music" && reply["instance"] == id)
-        })
+        .is_some_and(|reply| reply["service"] == "acemusic")
 }
 
 pub fn port_is_free(port: u16) -> bool {
@@ -128,7 +189,7 @@ pub enum Found {
 /// The first port of the range that has an acemusic service or nothing at all. `free`
 /// and `ours` are the two probes, passed in so the walk can be tested.
 pub fn first_usable(free: impl Fn(u16) -> bool, ours: impl Fn(u16) -> bool) -> Option<Found> {
-    (default_port()..default_port() + PORT_SPAN).find_map(|port| {
+    (DEFAULT_PORT..DEFAULT_PORT + PORT_SPAN).find_map(|port| {
         if free(port) {
             Some(Found::Free(port))
         } else if ours(port) {
@@ -149,20 +210,19 @@ pub fn from_environment() -> Option<String> {
 /// The address a client talks to: the one the environment names, else the running
 /// service's, else the first port of the range with a service or with nothing on it.
 /// The flag says whether the user chose the address.
-pub fn locate() -> anyhow::Result<(String, bool)> {
+pub fn locate() -> (String, bool) {
     if let Some(explicit) = from_environment() {
-        return Ok((explicit, true));
+        return (explicit, true);
     }
     if let Some(running) = announced() {
-        if !crate::m1_paths::installed() || is_acemusic(&running) {
-            return Ok((running, false));
-        }
+        return (running, false);
     }
     let port = match first_usable(port_is_free, |port| is_acemusic(&url(port))) {
         Some(Found::Service(port) | Found::Free(port)) => port,
-        None => anyhow::bail!("No M1-Music service port is available; choose a free port."),
+        // Every port of the range is held by something else; the start will say so.
+        None => DEFAULT_PORT,
     };
-    Ok((url(port), false))
+    (url(port), false)
 }
 
 #[cfg(test)]
@@ -200,6 +260,35 @@ mod tests {
     #[test]
     fn a_full_range_gives_nothing() {
         assert_eq!(first_usable(|_| false, |_| false), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_waits_for_the_original_process_even_if_the_stop_reply_is_lost() {
+        use std::process::{Command, Stdio};
+
+        // This child stands in for the service. It can only exit once the
+        // parent closes stdin, without opening a port or touching a real app.
+        for code in [0, 1] {
+            let mut child = Command::new("cmd.exe")
+                .args(["/d", "/q", "/c", &format!("set /p done= & exit /b {code}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            // A stop that returns too early or fails cannot authorize install.
+            assert!(stop_and_wait(pid, Duration::ZERO, || Ok(())).is_err());
+            let error =
+                stop_and_wait(pid, Duration::ZERO, || anyhow::bail!("stop failed")).unwrap_err();
+            assert_eq!(error.to_string(), "stop failed");
+            let result = stop_and_wait(pid, Duration::from_secs(10), || {
+                drop(child.stdin.take());
+                anyhow::bail!("shutdown response lost")
+            });
+            assert_eq!(child.wait().unwrap().code(), Some(code));
+            assert_eq!(result.is_ok(), code == 0);
+        }
     }
 
     #[test]

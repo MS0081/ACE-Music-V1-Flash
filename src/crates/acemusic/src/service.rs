@@ -32,7 +32,7 @@ fn connection_refused(error: &anyhow::Error) -> bool {
 
 impl Service {
     pub fn new() -> Result<Self> {
-        let (host, explicit) = acemusic::address::locate()?;
+        let (host, explicit) = acemusic::address::locate();
         Self::from_host(host, explicit)
     }
 
@@ -61,20 +61,6 @@ impl Service {
             Some(url::Host::Ipv6(address)) => address.is_loopback(),
             None => false,
         };
-        if acemusic::m1_paths::installed() {
-            if !loopback
-                || url.scheme() != "http"
-                || url.path() != "/"
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !url.username().is_empty()
-                || url.password().is_some()
-            {
-                bail!("M1-Music requires a local HTTP service address");
-            }
-            // Explicit addresses and responses must not redirect a local client to another service.
-            config = config.max_redirects(0);
-        }
         if loopback {
             config = config.proxy(None);
         }
@@ -93,9 +79,6 @@ impl Service {
         body: Option<&Value>,
         timeout: Option<Duration>,
     ) -> Result<Response<Body>> {
-        if path != "/api/identity" {
-            self.verify_instance()?;
-        }
         let url = format!("{}{path}", self.host);
         let response = if method == "GET" {
             self.agent
@@ -112,32 +95,8 @@ impl Service {
                 .build()
                 .send_json(body.unwrap_or(&Value::Null))
         }
-        .with_context(|| format!("could not reach the M1-Music service at {}", self.host))?;
+        .with_context(|| format!("could not reach the ACE Music service at {}", self.host))?;
         self.check(response, method, path)
-    }
-
-    /// The installed product never sends commands to a different application or
-    /// data instance, even with an explicitly configured or newly reused port.
-    fn verify_instance(&self) -> Result<()> {
-        let Some(instance) = acemusic::m1_paths::instance() else {
-            return Ok(());
-        };
-        let mut response =
-            self.response("GET", "/api/identity", None, Some(Duration::from_secs(3)))?;
-        if !response.status().is_success() {
-            bail!("The service at {} is not this M1-Music instance", self.host);
-        }
-        let identity: Value = response
-            .body_mut()
-            .read_json()
-            .context("The listener did not return an M1-Music service identity")?;
-        if identity["service"] != "acemusic"
-            || identity["product"] != "m1-music"
-            || identity["instance"] != instance
-        {
-            bail!("The service at {} is not this M1-Music instance", self.host);
-        }
-        Ok(())
     }
 
     fn check(
@@ -193,17 +152,11 @@ impl Service {
             Err(error) if connection_refused(&error) => Ok(None),
             // Something answers, but not as this service does: say whose port it is
             // instead of repeating that program's reply.
-            Err(_)
-                if !acemusic::m1_paths::installed()
-                    && self.explicit
-                    && !acemusic::address::is_acemusic(&self.host) =>
-            {
-                bail!(
-                    "{} is answered by another program, not by an M1-Music service. \
+            Err(_) if self.explicit && !acemusic::address::is_acemusic(&self.host) => bail!(
+                "{} is answered by another program, not by an ACE Music service. \
                  Choose a free port with --port or ACEMUSIC_HOST, or leave both unset and one is found.",
-                    self.host
-                )
-            }
+                self.host
+            ),
             Err(error) => Err(error),
         }
     }
@@ -276,7 +229,6 @@ impl Service {
     }
 
     pub fn upload(&self, file: &str) -> Result<Value> {
-        self.verify_instance()?;
         let path = std::path::Path::new(file);
         if !path.is_file() {
             bail!("No file at {file}");
@@ -384,7 +336,7 @@ impl Service {
                 Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
             ) {
                 bail!(
-                    "No M1-Music service answers at {}. Start it there with `acemusic serve`.",
+                    "No ACE Music service answers at {}. Start it there with `acemusic serve`.",
                     self.host
                 );
             }
@@ -397,7 +349,7 @@ impl Service {
                 profile,
             )?);
             if !quiet {
-                eprintln!("Starting M1-Music in the background…");
+                eprintln!("Starting ACE Music in the background…");
             }
         }
         let started = Instant::now();
@@ -469,7 +421,8 @@ impl Service {
                 );
             }
             let elapsed = started.elapsed().as_secs();
-            // Large Apple Silicon checkpoints may need a longer cold warmup.
+            // A first start compiles the language model: 21 minutes on an RTX 3080 under
+            // Windows with the models on a hard disk, so a slower machine needs more than 30.
             if elapsed >= 3600 {
                 bail!(
                     "The service did not become ready within 60 minutes; see {}",
@@ -481,11 +434,20 @@ impl Service {
                     eprintln!("Waiting for the benchmark service… {elapsed} s");
                 } else {
                     eprintln!("Waiting for model loading and warmup ({elapsed} s elapsed)…");
-
+                    // vLLM compiles the language model for the GPU on its first start and keeps
+                    // the result: on an RTX 3080 under Windows the first load took 19.5 minutes
+                    // and the next one 72 s. Without this a new user sees only the counter.
+                    if cfg!(not(target_os = "macos")) && elapsed / 10 == 6 {
+                        eprintln!(
+                            "The first start compiles the language model for this GPU, which can take \
+                             10 to 20 minutes; later starts take one to two minutes."
+                        );
+                    }
                 }
                 shown = Some(elapsed / 10);
             }
-            // Detect a service that exited before it opened the loopback port.
+            // Watch the started service while waiting: asking a port nobody listens on
+            // takes about two seconds on Windows, too long to learn that it has exited.
             for _ in 0..10 {
                 thread::sleep(Duration::from_millis(100));
                 if info.is_none()
@@ -583,6 +545,7 @@ impl Service {
             .append(true)
             .open(&log)?;
         let mut command = Command::new(env::current_exe()?);
+        acemusic::runtime::host_environment(&mut command);
         if profile {
             command.env("ACEMUSIC_DEFER_MODELS", "1");
         }
@@ -618,9 +581,37 @@ impl Service {
                 });
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x00000008 | 0x00000200); // DETACHED_PROCESS | NEW_PROCESS_GROUP
+            keep_standard_handles();
+        }
         command
             .spawn()
             .context("Cannot start the native acemusic service")
+    }
+}
+
+/// Stop this process's own standard handles from being inherited by the service.
+///
+/// A Windows child inherits every inheritable handle of its parent, not only the three
+/// it is given. When this client's output is a pipe, the detached service would hold the
+/// pipe's write end for as long as it runs, and whoever reads the client's output (a
+/// script, an agent, a shell pipeline) would never see it end.
+#[cfg(windows)]
+fn keep_standard_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        // No handle (a windowless parent) or a failure leaves the previous behavior.
+        if !handle.is_null() {
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 }
 
@@ -642,16 +633,40 @@ fn warmup_failure() -> Option<String> {
 }
 
 pub fn log_path() -> PathBuf {
-    acemusic::address::config_dir().join("service.log")
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("acemusic/service.log")
 }
 
-/// Canonical path for the Apple Silicon product and POSIX development tools.
+/// Resolve a path as `fs::canonicalize` does, in the form people and other programs use.
+///
+/// On Windows `fs::canonicalize` answers with the verbatim form (`\\?\C:\songs`). It is
+/// correct, but it is not what a user typed, it ends up in printed results, saved
+/// settings and the model processes' arguments, and not every program accepts it.
 pub fn canonical(path: impl AsRef<std::path::Path>) -> io::Result<PathBuf> {
-    fs::canonicalize(path)
+    let resolved = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let text = resolved.to_string_lossy();
+        // Longer paths need the verbatim form to be opened at all.
+        if text.len() < 248 {
+            if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+                return Ok(PathBuf::from(format!(r"\\{share}")));
+            }
+            if let Some(local) = text.strip_prefix(r"\\?\")
+                && local.as_bytes().get(1) == Some(&b':')
+            {
+                return Ok(PathBuf::from(local));
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 pub fn home() -> PathBuf {
     env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }

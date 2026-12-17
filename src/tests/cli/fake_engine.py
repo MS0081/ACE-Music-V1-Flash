@@ -35,7 +35,6 @@ if "--lora" in sys.argv:
 lock = threading.Lock()
 active = {}
 threads = []
-stopping = threading.Event()
 
 
 def send(value):
@@ -118,22 +117,6 @@ def finish_warmup():
     send(dict(kind="capabilities", data=info))
 
 
-def score_fixture(request, source):
-    # Explicit fixture files are in the per-test service output, never user files.
-    (out / ("score-started-" + source)).touch()
-    deadline = time.monotonic() + 10
-    while not stopping.is_set() and not (out / ("score-release-" + source)).exists():
-        if time.monotonic() >= deadline:
-            send(dict(request=request, error="Fixture timed out"))
-            return
-        time.sleep(0.02)
-    if stopping.is_set() or (out / ("score-fail-" + source)).exists():
-        send(dict(request=request, error="Fixture transcription failed"))
-    else:
-        send(dict(request=request, result={"abc":"X:1\nK:C\nCDEF|", "source":"sheetsage2",
-                                           "seconds":0.01, "transcribe_seconds":0.2}))
-
-
 send(dict(kind="capabilities", data=info))
 if os.environ.get("FAKE_WARMUP_GATE"):
     threading.Thread(target=finish_warmup, daemon=True).start()
@@ -142,7 +125,6 @@ for line in sys.stdin:
     op, data = message["op"], message.get("data", {})
     try:
         if op == "shutdown":
-            stopping.set()
             for event in list(active.values()):
                 event.set()
             for thread in threads:
@@ -152,19 +134,7 @@ for line in sys.stdin:
             result = dict(protocol=1, info=info)
         elif op == "cover_check":
             # Status queries inspect this optional dependency without loading it.
-            ready = (out / "fixture-cover").exists()
-            result = {"ready": ready, "folder": data["folder"] if ready else None, "python": sys.executable if ready else None}
-        elif op == "upload" and (out / "fixture-cover").exists():
-            if data["name"] == "broken.wav":
-                raise ValueError("Fixture audio decode failed")
-            (root / data["id"] / "audio.f32").write_bytes(bytes(480 * 8))
-            result = {"options":{"upload":data["name"],"caption":"Fixture","lyrics":""},
-                      "samples":480,"title":"Fixture"}
-        elif op == "score" and (out / "fixture-cover").exists():
-            thread = threading.Thread(target=score_fixture, args=(message["request"], data["id"]))
-            threads.append(thread)
-            thread.start()
-            continue
+            result = {"ready": False, "folder": None, "python": None}
         elif op == "import":
             result = {"records": [], "next": None}
         elif op == "validate":

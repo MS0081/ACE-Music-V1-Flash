@@ -45,8 +45,6 @@ def plan_duration(tokenizer, model, backend, metadata, lyrics, maximum, cancelle
     The 5 Hz decoder needs its length before it can publish the first window.
     Keep the supplied caption and controls, and never sample audio in this step.
     """
-    if backend not in ("mlx", "transformers"):
-        raise ValueError("ACE-Step supports only MLX and Transformers on M1-Music")
     if cancelled():
         raise InterruptedError
     chat = chat_prompt(tokenizer, metadata["caption"], lyrics)
@@ -73,6 +71,18 @@ def plan_duration(tokenizer, model, backend, metadata, lyrics, maximum, cancelle
                 minimum=2,
             )
         )
+    elif backend == "vllm":
+        from vllm import SamplingParams
+
+        params = SamplingParams(
+            temperature=0,
+            allowed_token_ids=digits + [newline],
+            stop_token_ids=[newline],
+            min_tokens=2,
+            max_tokens=3,
+            detokenize=False,
+        )
+        tokens = stream_vllm(model.llm_engine, {"prompt_token_ids": prompt}, params, None, cancelled)
     else:
         import torch
 
@@ -105,7 +115,7 @@ def conditioning(args):
 
 
 class AudioOnly:
-    """Restrict audio sampling to the contiguous codebook."""
+    """Match the vLLM allowlist in a single conditional forward pass."""
 
     def __init__(self, allowed):
         self.allowed = allowed
@@ -128,9 +138,54 @@ def load_lm(path, device_name):
     return AutoModelForCausalLM.from_pretrained(path, local_files_only=True, dtype=dtype).eval().to(device)
 
 
+def load_vllm(path, context, **options):
+    """A single causal request, with no Flash loop or CFG branch."""
+    import os
+
+    os.environ.setdefault("VLLM_USE_V2_MODEL_RUNNER", "1")
+    from vllm import LLM
+
+    return LLM(
+        model=str(path),
+        skip_tokenizer_init=True,
+        max_model_len=context,
+        max_num_seqs=1,
+        logits_processors=[f"{__package__}.vocab:AudioCodebook"],
+        **options,
+    )
+
+
+def stream_vllm(engine, prompt, params, streamer, cancelled=None):
+    """Read cumulative IDs with the same synchronous engine API as Flash's vLLM worker."""
+    from uuid import uuid4
+
+    request_id = uuid4().hex
+    tokens = []
+    engine.add_request(request_id, prompt, params)
+    try:
+        while engine.has_unfinished_requests():
+            if cancelled is not None and cancelled():
+                return tokens
+            for result in engine.step():
+                if result.request_id != request_id or not result.outputs:
+                    continue
+                ids = list(result.outputs[0].token_ids)
+                if ids[: len(tokens)] != tokens:
+                    raise ValueError("vLLM changed the published music prefix")
+                if len(ids) > len(tokens):
+                    if streamer is not None:
+                        streamer.put_tokens(ids[len(tokens) :])
+                    tokens = ids
+        if streamer is not None:
+            streamer.end()
+        return tokens
+    finally:
+        if engine.has_unfinished_requests():
+            # vLLM iterates request IDs. A bare string would cancel one character at a time.
+            engine.abort_request([request_id])
+
+
 def sample(args, prompt, allowed, count, *, model=None, streamer=None, cancelled=None):
-    if args.backend not in ("mlx", "transformers"):
-        raise ValueError("ACE-Step supports only MLX and Transformers on M1-Music")
     settings = LM_SAMPLING
     if args.backend == "mlx":
         tokens = []
@@ -141,6 +196,26 @@ def sample(args, prompt, allowed, count, *, model=None, streamer=None, cancelled
         if streamer is not None:
             streamer.end()
         return tokens
+    if args.backend == "vllm":
+        from vllm import SamplingParams
+
+        if model is None:
+            model = load_vllm(args.lm, len(prompt) + count)
+        params = SamplingParams(
+            **dict(settings, top_k=settings["top_k"] or -1),
+            # The runner limits explicit lists to 1,024 IDs. All 64,000
+            # audio codes are contiguous, so send the half-open range.
+            extra_args={"ace_audio_range": [allowed.start, allowed.stop]},
+            seed=args.seed,
+            max_tokens=count,
+            detokenize=False,
+        )
+        inputs = {"prompt_token_ids": prompt}
+        if streamer is not None or cancelled is not None:
+            return stream_vllm(model.llm_engine, inputs, params, streamer, cancelled)
+        result = model.generate([inputs], params, use_tqdm=False)
+        return result[0].outputs[0].token_ids
+
     import torch
 
     if model is None:
@@ -195,7 +270,7 @@ class MusicTokens:
         self.put_tokens(ids.flatten().tolist())
 
     def put_tokens(self, tokens):
-        """MLX gives us generated IDs directly, without a prompt tensor."""
+        """vLLM gives us generated IDs directly, without a prompt or a tensor."""
         if not tokens or any(token not in self.allowed for token in tokens):
             raise ValueError("Unexpected LM output outside the ACE-Step codebook")
         self.tokens.extend(tokens)

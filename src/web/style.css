@@ -81,8 +81,7 @@ label input,label textarea,label select { color:var(--text); font-size:14px }
   .top .model summary { gap:0 }
 }
 @media (max-width:1000px) { .online span[aria-hidden] { display:none } }
-/* The ACE Music model attribution stays visible at every supported width. */
-@media (max-width:700px) { .brand img { display:none } .online { padding-inline:10px } }
+@media (max-width:700px) { .brand img,.online { display:none } }
 /* A request to star the repository or to try the hosted model: a card above the player bar. */
 #nudge, #app-update { position:fixed; right:18px; bottom:96px; z-index:60; width:min(360px,calc(100vw - 36px)); padding:16px 18px;
   border:1px solid var(--line); border-radius:var(--r-card); background:var(--raised); box-shadow:0 18px 40px rgb(0 0 0 / .55) }
@@ -99,7 +98,7 @@ label input,label textarea,label select { color:var(--text); font-size:14px }
 .model summary::-webkit-details-marker { display:none }
 .lamp { flex:none; width:9px; height:9px; border-radius:50%; background:var(--dim) }
 .model[data-state=ready] .lamp { background:var(--ready) }
-.model[data-state=warming] .lamp,.model[data-state=transcribing] .lamp,.model[data-state=connecting] .lamp { background:#ffb547; animation:pulse 1.2s ease-in-out infinite }
+.model[data-state=warming] .lamp,.model[data-state=connecting] .lamp { background:#ffb547; animation:pulse 1.2s ease-in-out infinite }
 .model[data-state=failed] .lamp { background:var(--alarm) }
 .model-parts { color:var(--dim); display:flex; gap:12px }
 .model-part { display:inline-flex; align-items:center; gap:4px; cursor:help; font-variant-numeric:tabular-nums }

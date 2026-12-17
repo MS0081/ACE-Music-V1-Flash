@@ -77,8 +77,6 @@ class Pipeline:
         # so the two workers do not time-slice the GPU. A large GPU runs both at once.
         self.pause_lm = os.environ.get("ACEMUSIC_LOW_VRAM") == "1"
         self.workers = {}
-        # Staged mode intentionally unloads a worker. Keep its verified metadata, not its model.
-        self.last_ready = {}
         # One audio call at a time: sessions of a group render in their own threads.
         self.audio = Lock()
         log.debug("model processes: {}", {name: " ".join(command) for name, command in commands.items()})
@@ -123,11 +121,7 @@ class Pipeline:
         closing = [name for name in names if name in self.workers]
         if closing:
             log.info("stopping the {} worker(s) and unloading their models", ", ".join(closing))
-        for name in closing:
-            ready = self.workers[name].ready
-            if isinstance(ready, dict) and ready:
-                self.last_ready[name] = dict(ready)
-        for worker in dict.fromkeys(self.workers.pop(name) for name in closing):
+        for worker in dict.fromkeys(self.workers.pop(name) for name in names if name in self.workers):
             worker.close()
 
     def take_stage(self, stage):

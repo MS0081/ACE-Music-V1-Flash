@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
+from acemusic.host.accelerator import enable_gpu_compatibility
 from acemusic.backend import step15
 from acemusic.backend.step15.lm import MusicTokens
 
@@ -26,12 +27,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lm", required=True, type=Path)
     parser.add_argument("--device")
+    parser.add_argument("--vllm-context", type=int, help="Start vLLM with room for this prompt and song")
     args = parser.parse_args()
+    if not args.vllm_context:
+        enable_gpu_compatibility()
     tokenizer = step15.load_tokenizer(args.lm)
     allowed = step15.audio_ids(tokenizer)
-    args.backend = "transformers"
-    model = step15.load_lm(args.lm, args.device)
-    device = str(model.device)
+    if args.vllm_context:
+        import torch
+
+        from acemusic.backend.vllm_budget import budget
+
+        args.backend = "vllm"
+        # vLLM shares the card with an already loaded DiT and VAE.
+        cache, share = budget(torch.cuda.get_device_properties(0).total_memory)
+        model = step15.load_vllm(args.lm, args.vllm_context, kv_cache_memory_bytes=cache, gpu_memory_utilization=share)
+        device = torch.cuda.get_device_name(0)
+    else:
+        args.backend = "transformers"
+        model = step15.load_lm(args.lm, args.device)
+        device = str(model.device)
     emit(event="ready", backend=args.backend, device=device)
     for line in sys.stdin:
         request = json.loads(line)

@@ -2,8 +2,6 @@
 
 # 모델과 상주 서비스
 
-> **M1-Music:** 이 문서는 과거 업스트림 플랫폼 설명을 참조용으로 보존합니다. Apple Silicon/macOS, MLX, PyTorch MPS/CPU, Transformers 및 Metal C++만 지원합니다. 현재 [CLI 참조](cli.md) 및 [Mac 설치 안내](../../../docs/INSTALL.md)를 우선하세요. CUDA, ROCm, vLLM, nano-vLLM, FP8 옵션은 지원하지 않습니다. 앱은 하나의 내장 Python 3.13을 사용합니다.
-
 [English](../../../../../../skills/acemusic/references/service.md) · [简体中文](../../../../zh/skills/acemusic/references/service.md) · [日本語](../../../../ja/skills/acemusic/references/service.md) · 한국어
 
 가중치 선택, 정밀도나 백엔드 변경, 서비스 시작과 중지, 시작 문제 진단에 이 가이드를 사용합니다. 네이티브 실행 파일은 HTTP, 대기열, 작업 상태, 라이브러리, 프로세스 관리를 담당하는 Rust 서비스를 실행합니다. Python은 모델 실행, 하이퍼파라미터, 연산 체크포인트를 담당합니다. 네이티브 실행 파일은 별도로 설치해야 합니다. Python 패키지에는 추론 코드가 포함되며 Rust 빌드 의존성이 없습니다. Apple silicon에서는 기본적으로 MLX를 사용합니다. 추론 백엔드는 기존과 동일합니다.

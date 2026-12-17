@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = Path(os.environ.get("ACEMUSIC_TEST_BINARY", ROOT / "target/debug/acemusic"))
+BINARY = ROOT / "target/debug" / ("acemusic.exe" if os.name == "nt" else "acemusic")
 GOLDEN = Path(__file__).with_name("golden")
 FIRST = "a" * 32
 SECOND = "b" * 32
@@ -403,34 +403,6 @@ class Compatibility(unittest.TestCase):
                 "--json",
             ]
         )
-
-        # A real transcription now frees the generation models and restores them
-        # asynchronously. Unlike a cached score, its cover must wait for readiness.
-        polls = []
-        def restoring(fixture):
-            route = fixture.route
-            transcribed = False
-            def handle(method, target, body):
-                nonlocal transcribed
-                path = urlsplit(target).path
-                if path.endswith("/score") and method == "POST":
-                    status, result = route(method, target, body)
-                    transcribed = True
-                    result["source"] = "sheetsage2"
-                    return status, result
-                if path == "/api/info" and transcribed:
-                    status, info = route(method, target, body)
-                    polls.append(path)
-                    info["readiness"] = "warming" if len(polls) < 2 else "ready"
-                    return status, info
-                if path == "/api/sessions" and method == "POST" and transcribed and len(polls) < 2:
-                    return 503, {"error":"Generation models not restored"}
-                return route(method, target, body)
-            fixture.route = handle
-        result, writes = self.invoke(base + ["--cover", FIRST], setup=restoring)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertGreaterEqual(len(polls), 2)
-        self.assertTrue(any(path == "/api/sessions" for path, _ in writes))
 
         result, writes = self.invoke(["run", "Folk", "--duration", "601", "--json"])
         self.assertEqual(result.returncode, 0, result.stderr)

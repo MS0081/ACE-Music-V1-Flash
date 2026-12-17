@@ -25,7 +25,7 @@ function context() {
 test('manual edits preserve hidden choices without saving environment overrides', () => {
   const page = context();
   page.launch = {
-    recommended: { runtime: 'pytorch', low_vram: false },
+    recommended: { runtime: 'vllm', low_vram: false },
     applied: { low_vram: true },
     saved: { mode: 'manual', with_drafter: false, compile_audio: true, kv_cache_memory_bytes: 2 ** 30 },
   };
@@ -35,13 +35,14 @@ test('manual edits preserve hidden choices without saving environment overrides'
   assert.equal(save().with_drafter, false);
   assert.equal(save().compile_audio, true);
   assert.equal(save().low_vram, false);
-  // The Mac product no longer exposes or saves vLLM-only budgets.
+  assert.equal(save().kv_cache_memory_bytes, 2 ** 30);
+  page.$('launch-kv_cache_mib').value = '';
   assert.equal('kv_cache_memory_bytes' in save(), false);
   page.document.querySelector = () => ({ value: 'auto' });
   page.document.querySelector = () => ({ value: 'off' });
 });
 
-test('retired vLLM budgets never become applied Mac settings', () => {
+test('CLI vLLM budgets take precedence and warn only when the value changed', () => {
   const page = context();
   vm.runInContext(settings, page);
   const launch = {
@@ -52,8 +53,8 @@ test('retired vLLM budgets never become applied Mac settings', () => {
     'gpu-memory-utilization': '0.50',
     'kv-cache-memory-bytes': String(2 ** 29),
   });
-  assert.equal(actual.kv_cache_memory_bytes, undefined);
-  assert.deepEqual(Array.from(page.overriddenChoices(launch, actual)), []);
+  assert.equal(actual.kv_cache_memory_bytes, 2 ** 29);
+  assert.deepEqual(Array.from(page.overriddenChoices(launch, actual)), ['kv_cache_memory_bytes']);
 });
 
 test('ACE-Step has one selector and keeps both Flash tuning and CLI overrides', () => {

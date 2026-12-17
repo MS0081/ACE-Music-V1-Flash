@@ -2,8 +2,6 @@
 
 # 模型与常驻服务
 
-> **M1-Music：** 本文保留上游历史平台说明；本产品仅支持 Apple Silicon/macOS、MLX、PyTorch MPS/CPU、Transformers 和 Metal C++。以当前 [CLI 参考](cli.md) 和 [Mac 安装指南](../../../docs/INSTALL.md) 为准；不支持已退役的 CUDA、ROCm、vLLM、nano-vLLM 和 FP8 参数。安装后的 App 使用唯一内嵌 Python 3.13 运行时。
-
 [English](../../../../../../skills/acemusic/references/service.md) · 简体中文 · [日本語](../../../../ja/skills/acemusic/references/service.md) · [한국어](../../../../ko/skills/acemusic/references/service.md)
 
 选择权重、调整精度或后端、启停服务，以及排查启动问题时，请参阅本指南。原生可执行程序运行 Rust 服务，负责 HTTP、队列、任务状态、曲库和进程管理。Python 负责模型执行、超参数和计算检查点。原生可执行程序需要单独安装；Python 包包含推理代码，不依赖 Rust 构建。Apple 芯片默认使用 MLX；各推理后端保持不变。

@@ -29,6 +29,8 @@ impl std::fmt::Display for ExecutionError {
 impl std::error::Error for ExecutionError {}
 
 pub struct Engine {
+    #[cfg(windows)]
+    job: super::windows_job::JobObject,
     child: Mutex<Child>,
     input: Mutex<ChildStdin>,
     pending: Pending,
@@ -60,7 +62,22 @@ impl Engine {
         let mut child = command
             .spawn()
             .context("Cannot start model executor; set ACEMUSIC_PYTHON")?;
+        #[cfg(windows)]
+        let job = match super::windows_job::JobObject::attach(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         let input = child.stdin.take().context("Missing engine stdin")?;
+        #[cfg(windows)]
+        {
+            let mut pipe = &input;
+            pipe.write_all(b"{\"version\":1,\"op\":\"supervised\"}\n")?;
+            pipe.flush()?;
+        }
         let output = child.stdout.take().context("Missing engine stdout")?;
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let requests = pending.clone();
@@ -100,6 +117,8 @@ impl Engine {
             notify(json!({"kind":"disconnected", "error":result.err().map(|e| e.to_string())}));
         });
         Ok(Self {
+            #[cfg(windows)]
+            job,
             child: Mutex::new(child),
             input: Mutex::new(input),
             pending,
@@ -170,6 +189,8 @@ impl Engine {
             libc::kill(-(child.id() as i32), libc::SIGTERM);
         }
         let _ = child.kill();
+        #[cfg(windows)]
+        self.job.terminate();
         let _ = child.wait();
         #[cfg(unix)]
         {

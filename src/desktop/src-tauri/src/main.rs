@@ -86,7 +86,8 @@ fn set_language(
 /// The application menu and the tray menu, in the given labels. Their item ids stay the same,
 /// so rebuilding them for another language keeps the handlers in `on_menu_event`.
 fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Result<()> {
-    let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, Some("CmdOrCtrl+Q"))?;
+    let stop = MenuItem::with_id(app, "stop", &labels["stop"], true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", &labels["close"], true, None::<&str>)?;
     let reconnect = MenuItem::with_id(app, "reconnect", &labels["reconnect"], true, None::<&str>)?;
     let reveal = MenuItem::with_id(app, "reveal", &labels["reveal"], true, None::<&str>)?;
     let setup = MenuItem::with_id(app, "setup", &labels["setup"], true, None::<&str>)?;
@@ -99,9 +100,9 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
     )?;
     let application = Submenu::with_items(
         app,
-        "M1-Music",
+        "ACE Music",
         true,
-        &[&updates, &setup, &reconnect, &reveal, &stop],
+        &[&updates, &setup, &reconnect, &reveal, &stop, &quit],
     )?;
     // Native Edit items supply the standard macOS copy/paste shortcuts.
     let edit = Submenu::with_items(
@@ -132,6 +133,8 @@ fn build_menus(app: &AppHandle, labels: &HashMap<String, String>) -> tauri::Resu
                 None::<&str>,
             )?,
             &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "leave", &labels["quit"], true, None::<&str>)?,
+            &MenuItem::with_id(app, "tray-quit", &labels["keep"], true, None::<&str>)?,
             &MenuItem::with_id(app, "tray-stop", &labels["stop"], true, None::<&str>)?,
         ],
     )?;
@@ -170,7 +173,11 @@ fn setup_target(url: &tauri::Url) -> String {
 /// Bring the window back, from the tray or a second launch.
 fn open_launcher(app: &AppHandle, fragment: &str) {
     if let Some(window) = app.get_webview_window("main") {
-        let origin = "tauri://localhost";
+        let origin = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
         let url = format!("{origin}/index.html{fragment}");
         let _ = window.navigate(url.parse().expect("static launcher URL"));
     }
@@ -184,38 +191,37 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn finish_exit(launcher: &Launcher, downloads: &models::Downloads) -> anyhow::Result<()> {
-    launcher.finish_exit(|| {
-        downloads.stop_for_exit()?;
-        launcher.stop_for_exit()
-    })
-}
-
-/// All normal exit paths stop the M1-Music service before quitting. On error
-/// keep the client open so the user can retry instead of leaving a silent daemon.
+/// Quit the client. The service goes with it when this client started it; a service that
+/// was already running when the client connected belongs to whoever started it.
 fn leave(app: &AppHandle) {
     let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());
-    if !launcher.begin_exit() {
+    if !launcher.owns_service() {
+        app.exit(0);
         return;
     }
-    let downloads = Arc::clone(app.state::<Arc<models::Downloads>>().inner());
-    downloads.stop();
+    // Shutdown takes a few seconds and releases the models' memory; the window is gone
+    // meanwhile.
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
     let app = app.clone();
-    std::thread::spawn(move || match finish_exit(&launcher, &downloads) {
-        Ok(()) => app.exit(0),
-        Err(error) => {
-            downloads.cancel_exit();
-            launcher.cancel_exit();
-            show_window(&app);
+    std::thread::spawn(move || {
+        if let Err(error) = launcher.stop() {
             let text = app
                 .state::<Current>()
-                .text("stop_failed", &format!("{error:#}"));
-            app.dialog().message(text).title("M1-Music").blocking_show();
+                .text("stop_failed_running", &format!("{error:#}"));
+            app.dialog()
+                .message(text)
+                .title("ACE Music")
+                .blocking_show();
         }
+        app.exit(0);
     });
+}
+
+/// "Minimize to the tray when closed", chosen in the music page's settings.
+fn close_to_tray() -> bool {
+    acemusic::settings::read()["close_to_tray"] == true
 }
 
 /// The computer, the recommended configuration and what is saved, for the setup page.
@@ -339,22 +345,12 @@ fn require_launcher(window: &tauri::WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
-    if let Err(error) = acemusic::m1_paths::prepare_data_root() {
-        eprintln!("M1-Music cannot start: {error:#}");
-        std::process::exit(1);
-    }
-    let builder = tauri::Builder::default()
+    tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
         }))
-        .plugin(tauri_plugin_dialog::init());
-    // Never register the installer plugin before M1-Music's signing key is ready.
-    let builder = if acemusic::update::READY {
-        builder.plugin(tauri_plugin_updater::Builder::new().build())
-    } else {
-        builder
-    };
-    builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // The plugin's own link script would hand a target="_blank" click to IPC, which the
         // served music page may not use (it has no IPC permissions), so the click was dropped.
         // Without it the click reaches on_navigation below, which opens the system browser.
@@ -368,7 +364,12 @@ fn main() {
                 // On macOS, destroying the last window can leave an invisible
                 // single-instance app: the window is hidden or the client exits.
                 api.prevent_close();
-                leave(window.app_handle());
+                if close_to_tray() {
+                    // The client and the service stay; the tray icon brings the window back.
+                    let _ = window.hide();
+                } else {
+                    leave(window.app_handle());
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -401,7 +402,7 @@ fn main() {
             // The tray icon: a click shows the window, its menu (from build_menus) shows it
             // or quits.
             let mut tray = TrayIconBuilder::with_id("main")
-                .tooltip("M1-Music")
+                .tooltip("ACE Music")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -426,60 +427,14 @@ fn main() {
             let links = app.handle().clone();
             let setup = app.handle().clone();
             let updates = app.handle().clone();
-            // Explicit isolated acceptance only: report layout/initialization facts,
-            // never song data, prompts, credentials or arbitrary page contents.
-            let probe_origin = origin.clone();
-            let probe = std::env::var_os("M1_MUSIC_DATA_DIR").is_some()
-                && std::env::var("M1_MUSIC_GUI_PROBE").as_deref() == Ok("1");
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("M1-Music")
+                .title("ACE Music")
                 .inner_size(1280.0, 850.0)
                 .min_inner_size(800.0, 600.0)
                 // Tauri's native drop handler claims every drag over the window, so the
                 // page never sees dragover/drop (a library song into the reference slot).
                 // The shell does not use native file drops.
                 .disable_drag_drop_handler()
-                .on_page_load(move |window, payload| {
-                    if !probe || payload.url().origin() != probe_origin
-                        || !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
-                    {
-                        return;
-                    }
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        eprintln!(
-                            "M1_GUI_NATIVE visible={:?} focused={:?}",
-                            window.is_visible(), window.is_focused()
-                        );
-                        let result = window.eval_with_callback(
-                            r##"(() => {
-                                const visible = (selector) => {
-                                    const el = document.querySelector(selector);
-                                    if (!el) return false;
-                                    const r = el.getBoundingClientRect();
-                                    const s = getComputedStyle(el);
-                                    return r.width > 0 && r.height > 0 &&
-                                        s.display !== "none" && s.visibility !== "hidden";
-                                };
-                                return {
-                                    ready: document.readyState,
-                                    visibility: document.visibilityState,
-                                    width: innerWidth, height: innerHeight,
-                                    studio: visible("main.shell"),
-                                    header: visible("header.top"),
-                                    generate: visible("#generate"),
-                                    attribution: visible("a.online"),
-                                    languageOptions: document.querySelector("#language")?.options.length ?? 0,
-                                    modelState: document.querySelector("#model-chip")?.dataset.state ?? null,
-                                };
-                            })()"##,
-                            |result| eprintln!("M1_GUI_LAYOUT {result}"),
-                        );
-                        if let Err(error) = result {
-                            eprintln!("M1_GUI_LAYOUT_ERROR {error}");
-                        }
-                    });
-                })
                 .on_navigation(move |url| {
                     // The service encodes audio before returning any headers. Stop the
                     // navigation here so a cancelled Save As never starts an export.
@@ -577,33 +532,32 @@ fn main() {
                 show_window(app);
                 update::check(app, update::Trigger::Asked);
             }
-            "stop" | "tray-stop" => leave(app),
+            "leave" => leave(app),
+            "quit" | "tray-quit" => app.exit(0),
+            "stop" | "tray-stop" => {
+                let app = app.clone();
+                let launcher = Arc::clone(app.state::<Arc<Launcher>>().inner());
+                std::thread::spawn(move || match launcher.stop() {
+                    Ok(()) => app.exit(0),
+                    Err(error) => {
+                        let text = app
+                            .state::<Current>()
+                            .text("stop_failed", &format!("{error:#}"));
+                        app.dialog()
+                            .message(text)
+                            .title("ACE Music")
+                            .blocking_show();
+                    }
+                });
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("Could not start M1-Music desktop")
+        .expect("Could not start ACE Music desktop")
         .run(|app, event| {
-            match event {
-                // Native Quit (e.g. from the Dock) has no explicit exit code.
-                // The programmatic exit after successful cleanup has a code.
-                tauri::RunEvent::ExitRequested {
-                    code: None, api, ..
-                } => {
-                    api.prevent_exit();
-                    leave(app);
-                }
-                tauri::RunEvent::Exit => {
-                    // AppKit's applicationWillTerminate can emit Exit directly,
-                    // without ExitRequested (e.g. the Dock or native termination).
-                    // Do the same bounded cleanup before the event loop is destroyed.
-                    let launcher = app.state::<Arc<Launcher>>();
-                    let downloads = app.state::<Arc<models::Downloads>>();
-                    match finish_exit(&launcher, &downloads) {
-                        Ok(()) => update::install_on_exit(app),
-                        Err(error) => eprintln!("M1-Music exit cleanup failed: {error:#}"),
-                    }
-                }
-                _ => {}
+            // A release downloaded and left for later is installed as the client quits.
+            if let tauri::RunEvent::Exit = event {
+                update::install_on_exit(app);
             }
         });
 }

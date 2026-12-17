@@ -5,12 +5,9 @@ use serde_json::Value;
 use std::{
     path::PathBuf,
     process::Command,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use url::Url;
 
@@ -26,11 +23,9 @@ pub struct Launcher {
     pub progress: Mutex<Progress>,
     pub url: Url,
     pub cli: PathBuf,
-    /// The process this launcher started. Normal installed-app exit also checks
-    /// the M1 data-instance identity; the updater retains its own ownership rules.
+    /// The service this client started, by its process: closing the window stops it. A
+    /// service that was already running when the client connected is left alone.
     pub started: Mutex<Option<u32>>,
-    exiting: AtomicBool,
-    exit_cleaned: Mutex<bool>,
 }
 
 pub fn service_url(value: &str) -> Result<Url> {
@@ -54,21 +49,23 @@ impl Launcher {
     pub fn new() -> Result<Self> {
         // The address the environment names, else the running service's, else the first
         // port of the default range that has a service or nothing on it.
-        let url = service_url(&acemusic::address::locate()?.0)?;
+        let url = service_url(&acemusic::address::locate().0)?;
         let exe = std::env::current_exe()?;
         // Tauri places its external binary next to the app executable on every
         // desktop platform. Cargo's debug binaries use the same sibling layout.
         let cli = exe
             .parent()
             .context("Missing executable directory")?
-            .join("acemusic");
+            .join(if cfg!(windows) {
+                "acemusic.exe"
+            } else {
+                "acemusic"
+            });
         Ok(Self {
             progress: Mutex::new(Progress::default()),
             url,
             cli,
             started: Mutex::new(None),
-            exiting: AtomicBool::new(false),
-            exit_cleaned: Mutex::new(false),
         })
     }
 
@@ -98,9 +95,6 @@ impl Launcher {
             });
         if !listening {
             return Ok(None);
-        }
-        if acemusic::m1_paths::installed() && !acemusic::address::is_acemusic(self.url.as_str()) {
-            bail!("The port is occupied by a different application or M1-Music data instance");
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
@@ -137,7 +131,7 @@ impl Launcher {
     pub fn start(self: &Arc<Self>) {
         {
             let mut state = self.progress.lock().unwrap();
-            if state.busy || self.exiting.load(Ordering::Acquire) {
+            if state.busy {
                 return;
             }
             *state = Progress {
@@ -188,9 +182,7 @@ impl Launcher {
             let _ = sender.send(result);
         });
         loop {
-            // A probe error during startup must not abandon a still-launching CLI.
-            // Its result (or an authenticated listener) settles this operation.
-            if self.probe().unwrap_or(false) {
+            if self.probe()? {
                 self.mark_started();
                 self.progress.lock().unwrap().ready = true;
                 return Ok(());
@@ -239,7 +231,7 @@ impl Launcher {
     pub fn restart(self: &Arc<Self>) {
         {
             let mut state = self.progress.lock().unwrap();
-            if state.busy || self.exiting.load(Ordering::Acquire) {
+            if state.busy {
                 return;
             }
             *state = Progress {
@@ -263,58 +255,23 @@ impl Launcher {
         });
     }
 
-    /// Claim normal exit once, blocking further startup or restart requests.
-    pub fn begin_exit(&self) -> bool {
-        !self.exiting.swap(true, Ordering::AcqRel)
-    }
-
-    pub fn cancel_exit(&self) {
-        self.exiting.store(false, Ordering::Release);
-    }
-
-    /// Serialize cleanup across the menu worker and native termination callback.
-    /// A failed attempt remains retryable; a completed one is never repeated.
-    pub fn finish_exit(&self, cleanup: impl FnOnce() -> Result<()>) -> Result<()> {
-        self.begin_exit();
-        let mut cleaned = self.exit_cleaned.lock().unwrap();
-        if !*cleaned {
-            cleanup()?;
-            *cleaned = true;
-        }
-        Ok(())
-    }
-
-    fn wait_for_startup(&self, timeout: Duration) -> Result<()> {
-        // A service can be detached by the startup command after the user
-        // clicks close. Wait for that operation to settle before stopping.
-        let deadline = Instant::now() + timeout;
-        while self.progress.lock().unwrap().busy {
-            if Instant::now() >= deadline {
-                bail!("Service startup is still in progress; please try quitting again");
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        Ok(())
-    }
-
-    /// Stop the installed app's own data instance, including one left running
-    /// by a previous client. Never send shutdown to an unrelated service.
-    pub fn stop_for_exit(&self) -> Result<()> {
-        self.wait_for_startup(Duration::from_secs(60))?;
-        let installed = acemusic::m1_paths::installed();
-        let matching = installed && acemusic::address::is_acemusic(self.url.as_str());
-        let announced_here = installed
-            && acemusic::address::announced()
-                .and_then(|address| service_url(&address).ok())
-                .is_some_and(|url| url == self.url);
-        if stop_on_exit(installed, self.owns_service(), matching, announced_here)? {
-            self.stop()?;
-        }
-        Ok(())
-    }
-
-    /// The product update must stop the service before replacing the bundle.
+    /// Only the updater needs to replace the running Windows executable.
     pub fn stop_for_update(&self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            let pid = (*self.started.lock().unwrap()).context("Missing service process")?;
+            acemusic::address::stop_and_wait(pid, Duration::from_secs(10), || {
+                if acemusic::address::announced_pid() != Some(pid) {
+                    bail!("The running service changed before the update");
+                }
+                self.stop()
+            })?;
+            if acemusic::address::announced_pid().is_some() {
+                bail!("Another ACE Music service started during the update");
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
         self.stop()
     }
 
@@ -346,23 +303,6 @@ impl Launcher {
     }
 }
 
-// A packaged app owns its matching data instance even when an earlier client
-// left it running. A development checkout only owns the service it launched.
-fn stop_on_exit(installed: bool, owned: bool, matching: bool, announced: bool) -> Result<bool> {
-    if !installed {
-        return Ok(owned);
-    }
-    if matching {
-        return Ok(true);
-    }
-    // Do not send a shutdown to an unverified listener; do not silently exit
-    // when a service process for this app is known to be present.
-    if owned || announced {
-        bail!("Could not verify the M1-Music service before shutdown");
-    }
-    Ok(false)
-}
-
 fn stop_detail(stderr: &str) -> String {
     // Prefer the CLI's error over progress messages. Bound native dialog size.
     let reason = stderr
@@ -380,7 +320,7 @@ pub fn onboarding(running: bool) -> Value {
     let recommended = acemusic::plan::recommend(&hardware);
     let settings = acemusic::settings::read();
     let models = settings["models"].as_str().map(|folder| {
-        // MLX uses the saved page width; other backends use their own model selection.
+        // MLX uses the saved page width independently of the manual CUDA precision.
         let mlx = recommended
             .as_ref()
             .is_some_and(|plan| plan.runtime == acemusic::plan::Runtime::Mlx);
@@ -541,8 +481,6 @@ mod tests {
             // If prepare tries setup or launching another service, it must fail.
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
-            exiting: AtomicBool::new(false),
-            exit_cleaned: Mutex::new(false),
         })
     }
 
@@ -570,8 +508,6 @@ mod tests {
             url: format!("http://{address}/").parse().unwrap(),
             cli,
             started: Mutex::new(None),
-            exiting: AtomicBool::new(false),
-            exit_cleaned: Mutex::new(false),
         };
         let drain = Duration::from_millis(3600);
         let server = thread::spawn(move || {
@@ -646,85 +582,8 @@ mod tests {
             url: format!("http://{address}/").parse().unwrap(),
             cli: PathBuf::from("/missing-fixture-cli"),
             started: Mutex::new(None),
-            exiting: AtomicBool::new(false),
-            exit_cleaned: Mutex::new(false),
         };
         assert!(!launcher.probe().unwrap());
-    }
-
-    #[test]
-    fn normal_exit_stops_only_the_matching_packaged_instance() {
-        // A service the old client left behind must also stop.
-        assert!(stop_on_exit(true, false, true, true).unwrap());
-        assert!(stop_on_exit(true, true, true, true).unwrap());
-        // Not listening, unrelated app, or another M1 data instance.
-        assert!(!stop_on_exit(true, false, false, false).unwrap());
-        // An unresponsive announced process must be reported, not abandoned.
-        assert!(stop_on_exit(true, false, false, true).is_err());
-        assert!(stop_on_exit(true, true, false, false).is_err());
-        assert!(!stop_on_exit(false, false, false, false).unwrap());
-        assert!(stop_on_exit(false, true, false, false).unwrap());
-    }
-
-    #[test]
-    fn quitting_is_idempotent_and_blocks_new_startup_and_restart() {
-        let launcher = fixture(r#"{"readiness":"warming"}"#);
-        assert!(launcher.begin_exit());
-        assert!(!launcher.begin_exit());
-        launcher.start();
-        launcher.restart();
-        assert!(!launcher.progress.lock().unwrap().busy);
-        launcher.cancel_exit();
-        assert!(launcher.begin_exit());
-    }
-
-    #[test]
-    fn native_exit_retries_failed_cleanup_and_never_stops_twice() {
-        let launcher = fixture(r#"{"readiness":"warming"}"#);
-        assert!(launcher.finish_exit(|| bail!("failed stop")).is_err());
-        assert!(launcher.finish_exit(|| Ok(())).is_ok());
-        assert!(launcher.finish_exit(|| panic!("already cleaned")).is_ok());
-        assert!(!launcher.begin_exit());
-    }
-
-    #[test]
-    fn native_exit_waits_for_menu_cleanup_to_finish() {
-        let launcher = fixture(r#"{"readiness":"warming"}"#);
-        let worker = Arc::clone(&launcher);
-        let (started, waiting) = std::sync::mpsc::channel();
-        let (finish, release) = std::sync::mpsc::channel();
-        let stop = thread::spawn(move || {
-            worker
-                .finish_exit(|| {
-                    started.send(()).unwrap();
-                    release.recv().unwrap();
-                    Ok(())
-                })
-                .unwrap();
-        });
-        waiting.recv().unwrap();
-        let native = Arc::clone(&launcher);
-        let exit = thread::spawn(move || native.finish_exit(|| panic!("duplicate shutdown")));
-        finish.send(()).unwrap();
-        stop.join().unwrap();
-        exit.join().unwrap().unwrap();
-    }
-
-    #[test]
-    fn quitting_waits_for_startup_and_can_retry_after_timeout() {
-        let launcher = fixture(r#"{"readiness":"warming"}"#);
-        launcher.progress.lock().unwrap().busy = true;
-        assert!(launcher.begin_exit());
-        assert!(launcher.wait_for_startup(Duration::from_millis(5)).is_err());
-        launcher.cancel_exit();
-        assert!(launcher.begin_exit());
-        let worker = Arc::clone(&launcher);
-        let settle = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
-            worker.progress.lock().unwrap().busy = false;
-        });
-        launcher.wait_for_startup(Duration::from_secs(1)).unwrap();
-        settle.join().unwrap();
     }
 
     #[test]

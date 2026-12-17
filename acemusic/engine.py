@@ -9,7 +9,6 @@ import argparse
 from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import gc
 import json
 import os
 import signal
@@ -407,11 +406,10 @@ class Executor:
             return
         lm = self.pipeline.workers.get("lm")
         audio = self.pipeline.workers.get("dit")
-        previous = getattr(self.pipeline, "last_ready", {}) if self.pipeline.staged else {}
-        ready = (lm.ready if lm else None) or previous.get("lm", {})
-        ar = (audio.ready if audio else None) or previous.get("dit", {})
+        ready = (lm.ready if lm else None) or {}
+        ar = (audio.ready if audio else None) or {}
         precision = ready.get("weight_precision")
-        if precision is None and lm is None and self.pipeline.staged and self.pipeline.can_initialize:
+        if lm is None and self.pipeline.staged and self.pipeline.can_initialize:
             # The LM exits during the audio stage. Its selected precision still applies.
             bits = self.args.bits or 4
             precision = "BF16" if bits == 16 else f"{bits}-bit"
@@ -422,8 +420,6 @@ class Executor:
             lm_backend=ready.get("backend"),
             audio_backend=ar.get("backend"),
             audio_device=ar.get("device"),
-            lm_resident=lm is not None,
-            audio_resident=audio is not None,
             max_batch=self.pipeline.max_batch,
             can_initialize=self.pipeline.can_initialize,
         )
@@ -736,6 +732,8 @@ class Executor:
             "audio_device",
             "ar_python",
             "audio_python",
+            "kv_cache_memory_bytes",
+            "gpu_memory_utilization",
             "commands",
         ):
             value = getattr(self.launch_args, name)
@@ -806,7 +804,7 @@ class Executor:
             folder = Path(data["folder"]).expanduser().resolve()
             result = {"folder": str(folder), "python": str(environment_python(folder))}
             try:
-                report = SheetSage2().run(folder, "--check", cancel=self.shutting_down)
+                report = SheetSage2().run(folder, "--check")
                 result.update(report, ready=bool(report.get("ok")))
                 if not result["ready"]:
                     result["error"] = "Missing " + ", ".join(report.get("missing", []))
@@ -857,53 +855,17 @@ class Executor:
                         "source": "song",
                         "seconds": len(audio) / 48000,
                     }
-            return self.transcribe_score(audio, data["folder"])
-        raise ValueError(f"Unknown engine operation: {op}")
-
-    def transcribe_score(self, audio, model_folder):
-        """Temporarily lend Apple unified memory to a single transcription process.
-
-        Rust owns the exclusive admission lease. Release resident models first
-        (including C++ workers); the score process shares our Python, not our model
-        heap. Restore a previously ready service asynchronously, never on shutdown.
-        """
-        from .audio_output import write_audio
-        from .cover.library import SheetSage2
-
-        if self.shutting_down.is_set():
-            raise RuntimeError("Service is shutting down")
-        if self.thread:
-            self.thread.join()
-        if self.executions or self.info["readiness"] not in ("ready", "cold"):
-            raise RuntimeError("The model device is not idle for transcription")
-        restore = self.info["readiness"] == "ready"
-        if restore:
-            if self.pipeline is None:
-                raise RuntimeError("Resident models are unavailable")
-            pipeline, self.pipeline = self.pipeline, None
-            self.info.update(readiness="cold", lm_resident=False, audio_resident=False)
-            try:
-                pipeline.close()
-            except Exception:
-                self.info["readiness"] = "failed"
-                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
-                raise
-            finally:
-                del pipeline
-                gc.collect()
-        try:
-            if self.shutting_down.is_set():
-                raise RuntimeError("Service is shutting down")
-            # Only the ABC becomes durable library state; do not keep duplicate
-            # audio or transient MIDI/notation files after success or failure.
-            with TemporaryDirectory(prefix="m1-score-", dir=self.root.parent) as temp:
-                folder = Path(temp)
-                source = folder / "song.flac"
-                write_audio(audio, source, "flac")
-                result = SheetSage2().run(
-                    Path(model_folder), "--audio", str(source),
-                    "--out", str(folder / "sheetsage2"), cancel=self.shutting_down,
-                )
+            folder = self.root.parent / "cover-sources" / data["id"]
+            folder.mkdir(parents=True, exist_ok=True)
+            source = folder / "song.flac"
+            write_audio(audio, source, "flac")
+            result = SheetSage2().run(
+                Path(data["folder"]),
+                "--audio",
+                str(source),
+                "--out",
+                str(folder / "sheetsage2"),
+            )
             if result.get("abc_error") or not result.get("abc"):
                 raise ValueError(f"SheetSage2 wrote no score: {result.get('abc_error') or 'no ABC'}")
             return {
@@ -912,18 +874,7 @@ class Executor:
                 "seconds": len(audio) / 48000,
                 "transcribe_seconds": result["transcribe_seconds"],
             }
-        finally:
-            if restore and not self.shutting_down.is_set():
-                # initialize() can change precision after launch. args.bits now
-                # records that applied width, so bootstrap preserves it.
-                self.info["readiness"] = "warming"
-                self.warmup_started = perf_counter()
-                self.warmup_finished = None
-                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
-                self.thread = Thread(target=self.bootstrap)
-                self.thread.start()
-            elif restore:
-                self.publish(dict(version=PROTOCOL, kind="capabilities", data=self.capabilities()))
+        raise ValueError(f"Unknown engine operation: {op}")
 
     def close(self):
         with self.lock:
@@ -969,6 +920,16 @@ def main():
     configure("engine")
     output = protocol_output()
     requests = sys.stdin.buffer
+    if os.name == "nt":
+        # Read the supervisor's requests from a private handle and leave the null device as
+        # standard input. Windows makes every other query of a pipe wait while one thread
+        # reads it, and this thread reads it all the time: the first import of SciPy in a
+        # media thread (its runtime looks at standard input) and the start of any child
+        # Python that inherited the pipe then waited for the supervisor's next request.
+        requests = os.fdopen(os.dup(0), "rb")
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
     write_lock = Lock()
 
     def publish(message):
@@ -982,11 +943,28 @@ def main():
     # The OS lock prevents a replacement from loading models before an orphan exits.
     args.out.mkdir(parents=True, exist_ok=True)
     engine_lock = (args.out / "engine.lock").open("a+")
-    import fcntl
+    if os.name == "nt":
+        import msvcrt
 
-    fcntl.flock(engine_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        engine_lock.seek(0)
+        if not engine_lock.read(1):
+            engine_lock.write("0")
+            engine_lock.flush()
+        engine_lock.seek(0)
+        msvcrt.locking(engine_lock.fileno(), msvcrt.LK_NBLCK, 1)
+        # EOF also covers a supervisor dying before assigning its Windows Job Object.
+        acknowledgement = requests.readline(MAX_MESSAGE + 1)
+        if json.loads(acknowledgement or b"{}").get("op") != "supervised":
+            raise RuntimeError("Rust supervisor exited before executor startup")
+    else:
+        import fcntl
+
+        fcntl.flock(engine_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     parent = int(os.environ.get("ACEMUSIC_SUPERVISOR_PID", os.getppid()))
-    if os.getppid() != parent:
+    # Not on Windows: a virtual environment's python.exe is a launcher, so this process's
+    # parent is that launcher and never the supervisor. The acknowledgement above and the
+    # supervisor's Job Object cover the same case there.
+    if os.name != "nt" and os.getppid() != parent:
         raise RuntimeError("Rust supervisor exited before executor startup")
 
     def watch_parent():
@@ -995,7 +973,8 @@ def main():
         # Rust owns our dedicated process group. A killed supervisor cannot run cleanup.
         os.killpg(os.getpgrp(), signal.SIGTERM)
 
-    Thread(target=watch_parent, daemon=True).start()
+    if os.name != "nt":
+        Thread(target=watch_parent, daemon=True).start()
     executor = Executor(args, publish)
     if os.environ.get("ACEMUSIC_DEFER_MODELS") == "1":
         executor.info["readiness"] = "cold"

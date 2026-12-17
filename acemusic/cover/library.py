@@ -1,7 +1,9 @@
 """Covers: songs uploaded to the library, and their musical scores from SheetSage2.
 
-SheetSage2 (``m-a-p/SheetSage2``, CC BY-NC 4.0) is an optional local model.
-M1-Music uses its own Python 3.13 runtime for transcription, without a second environment.
+SheetSage2 (``m-a-p/SheetSage2``, CC BY-NC 4.0) is not part of this package. The user
+installs it into a folder of its own, with its own Python environment, and names that folder
+on the page. ``sheetsage2_runner.py`` then runs in that environment, one process per song, so
+its dependencies never meet this package's.
 """
 
 from fractions import Fraction
@@ -10,8 +12,6 @@ import json
 import platform
 import shutil
 import subprocess
-import sys
-from time import monotonic
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -60,43 +60,23 @@ def read_tags(data: bytes) -> dict:
 def decode_audio(data: bytes) -> np.ndarray:
     """An uploaded audio file as 48 kHz stereo float32, the form the player streams.
 
-    libsndfile reads WAV, FLAC, MP3 and Ogg. macOS AudioToolbox handles M4A/AAC
-    through the built-in afconvert; other supported formats can fall back to FFmpeg.
+    libsndfile reads WAV, FLAC, MP3 and Ogg; other formats (M4A/AAC) go through FFmpeg.
     """
     try:
         audio, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
     except soundfile.LibsndfileError:
-        # Files, not pipes: an M4A keeps its index at the end. Use Apple's
-        # native decoder first, without PATH or a separate user installation.
+        ffmpeg = shutil.which("ffmpeg", path=tool_path())
+        if not ffmpeg:
+            raise ValueError("This audio format needs FFmpeg; install it, or upload WAV, FLAC or MP3")
+        # Files, not pipes: an M4A keeps its index at the end, which FFmpeg cannot seek to in a pipe.
         with TemporaryDirectory() as temp:
             source, decoded = Path(temp) / "upload", Path(temp) / "upload.wav"
             source.write_bytes(data)
-            converted = False
-            if platform.system() == "Darwin":
-                try:
-                    done = subprocess.run(
-                        ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEF32", str(source), str(decoded)],
-                        capture_output=True, timeout=120,
-                    )
-                    converted = done.returncode == 0 and decoded.is_file()
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            if not converted:
-                ffmpeg = shutil.which("ffmpeg", path=tool_path())
-                if not ffmpeg:
-                    if platform.system() == "Darwin":
-                        raise ValueError("The file could not be read as audio")
-                    raise ValueError("This audio format needs FFmpeg; install it, or upload WAV, FLAC or MP3")
-                decoded.unlink(missing_ok=True)
-                try:
-                    done = subprocess.run(
-                        [ffmpeg, "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)],
-                        capture_output=True, timeout=120,
-                    )
-                except (OSError, subprocess.TimeoutExpired) as error:
-                    raise ValueError("The file could not be read as audio") from error
-                if done.returncode != 0:
-                    raise ValueError("The file could not be read as audio")
+            done = subprocess.run(
+                [ffmpeg, "-v", "error", "-nostdin", "-i", str(source), "-vn", str(decoded)], capture_output=True
+            )
+            if done.returncode != 0:
+                raise ValueError("The file could not be read as audio")
             audio, rate = soundfile.read(str(decoded), dtype="float32", always_2d=True)
     if not len(audio):
         raise ValueError("The audio file is empty")
@@ -112,36 +92,10 @@ class NotInstalled(ValueError):
 
 
 def environment_python(folder: Path) -> Path:
-    """The current engine's Python, never an interpreter in the model folder."""
-    return Path(sys.executable)
-
-
-def _run_cancellable(command, options, timeout, cancel):
-    """Drain both pipes while checking service shutdown; always reap the child."""
-    if cancel.is_set():
-        raise RuntimeError("SheetSage2 cancelled because the service is shutting down")
-    deadline = monotonic() + timeout
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as child:
-        try:
-            while True:
-                if cancel.is_set():
-                    raise RuntimeError("SheetSage2 cancelled because the service is shutting down")
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, timeout)
-                try:
-                    stdout, stderr = child.communicate(timeout=min(0.5, remaining))
-                    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
-                except subprocess.TimeoutExpired:
-                    continue
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.communicate(timeout=3)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.communicate()
+    """The Python of the environment the install guide creates inside the folder."""
+    if platform.system() == "Windows":
+        return folder / ".venv" / "Scripts" / "python.exe"
+    return folder / ".venv" / "bin" / "python"
 
 
 class SheetSage2:
@@ -155,26 +109,21 @@ class SheetSage2:
         value = settings.saved().get("sheetsage2")
         return Path(value) if value else None
 
-    def run(self, folder: Path, *arguments, cancel=None):
-        """Run the runner in the same Python environment as M1-Music."""
+    def run(self, folder: Path, *arguments):
+        """Run the runner in the folder's environment and return its JSON result."""
         python = environment_python(folder)
         if not python.is_file():
-            raise ValueError("M1-Music requires its existing Python 3.13 runtime")
+            raise ValueError(f"No Python environment at {python}; create it as the guide shows")
         with TemporaryDirectory() as temp:
             result = Path(temp) / "result.json"
-            command = [str(python), "-I", "-B", str(RUNNER), "--root", str(folder), "--result", str(result), *arguments]
-            options = dict(
-                text=True, encoding="utf-8", errors="replace",
-                env=dict(child_environment(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+            done = subprocess.run(
+                [str(python), str(RUNNER), "--root", str(folder), "--result", str(result), *arguments],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=child_environment(),
             )
-            timeout = 90 if "--check" in arguments else 1800
-            try:
-                if cancel is None:
-                    done = subprocess.run(command, capture_output=True, timeout=timeout, **options)
-                else:
-                    done = _run_cancellable(command, options, timeout, cancel)
-            except subprocess.TimeoutExpired as error:
-                raise RuntimeError("SheetSage2 transcription timed out") from error
             if done.returncode != 0 or not result.is_file():
                 # The last lines of SheetSage2's own error are what the user needs to see.
                 lines = (done.stderr or done.stdout).strip().splitlines()

@@ -106,7 +106,7 @@ pub fn save(app: tauri::AppHandle, source: Source, suggested: String) {
             let text = labels["save_failed"].replace("{error}", &format!("{error:#}"));
             app.dialog()
                 .message(text)
-                .title("M1-Music")
+                .title("ACE Music")
                 .blocking_show();
         }
     });

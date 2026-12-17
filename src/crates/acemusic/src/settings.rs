@@ -1,7 +1,6 @@
 //! The settings file shared by the service, the command line and the desktop launcher:
 //! the model and song folders, the launch choices and whether setup has been completed.
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 
@@ -54,34 +53,15 @@ fn retain_launch_fields(saved: &mut Value) {
         "/pending_model/requested/launch",
     ] {
         if let Some(fields) = saved.pointer_mut(path).and_then(Value::as_object_mut) {
-            fields.retain(|key, value| {
-                (is_launch_field(key) || LAUNCH_CHOICES.contains(&key.as_str()))
-                    && (key != "precision" || check_launch_choice(key, value).is_ok())
-            });
+            fields.retain(|key, _| is_launch_field(key) || LAUNCH_CHOICES.contains(&key.as_str()));
         }
     }
 }
 
 /// Replace the given top-level fields and keep the others; a null removes a field.
-fn lock_settings(path: &std::path::Path) -> io::Result<fs::File> {
-    fs::create_dir_all(path.parent().expect("the settings file has a folder"))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    lock.lock_exclusive()?;
-    Ok(lock)
-}
-
 pub fn merge(values: &Value) -> io::Result<()> {
     let path = path();
-    let _lock = lock_settings(&path)?;
-    merge_locked(&path, values)
-}
-
-fn merge_locked(path: &std::path::Path, values: &Value) -> io::Result<()> {
+    fs::create_dir_all(path.parent().expect("the settings file has a folder"))?;
     let mut saved = read();
     for (key, value) in values.as_object().into_iter().flatten() {
         if value.is_null() {
@@ -94,14 +74,8 @@ fn merge_locked(path: &std::path::Path, values: &Value) -> io::Result<()> {
         }
     }
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| {
-        fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)?;
+    fs::rename(temporary, path)
 }
 
 /// Keep the last working selection until the new executor reports ready.
@@ -139,8 +113,6 @@ impl ModelSwitch {
 
     /// Ignore a late response from an older launch after a newer edit.
     pub fn finish(&self, success: bool) -> io::Result<bool> {
-        let path = path();
-        let _lock = lock_settings(&path)?;
         if Self::pending(&read()).as_ref() != Some(self) {
             return Ok(false);
         }
@@ -150,7 +122,7 @@ impl ModelSwitch {
             Self::selection(&self.previous)
         };
         update["pending_model"] = Value::Null;
-        merge_locked(&path, &update)?;
+        merge(&update)?;
         Ok(true)
     }
 }
@@ -158,13 +130,15 @@ impl ModelSwitch {
 /// The fields a manual launch may set besides `mode` and `loop_depth`: the plan's, and two
 /// that no plan sets. `with_drafter` turns the prepared drafter on or off, `compile_audio`
 /// becomes `ACEMUSIC_COMPILE`; left out, the service and the executor decide as before.
-pub const LAUNCH_CHOICES: [&str; 8] = [
+pub const LAUNCH_CHOICES: [&str; 10] = [
     "precision",
     "staged",
     "low_vram",
     "split_vocab",
     "decoder_half",
     "audio_vram_gib",
+    "kv_cache_memory_bytes",
+    "gpu_memory_utilization",
     "with_drafter",
     "compile_audio",
 ];
@@ -173,17 +147,23 @@ pub const LAUNCH_CHOICES: [&str; 8] = [
 pub fn check_launch_choice(name: &str, value: &Value) -> Result<()> {
     let valid = match name {
         "precision" => {
-            if !value
+            if value
                 .as_str()
-                .is_some_and(|v| ["bf16", "int8", "int4"].contains(&v))
+                .and_then(crate::plan::Precision::parse)
+                .is_none()
             {
-                bail!("Unknown precision {value}; use one of bf16, int8, int4");
+                let names: Vec<&str> = crate::plan::Precision::ALL
+                    .iter()
+                    .map(|precision| precision.name())
+                    .collect();
+                bail!("Unknown precision {value}; use one of {}", names.join(", "));
             }
             true
         }
         "staged" | "low_vram" | "split_vocab" | "decoder_half" | "with_drafter"
         | "compile_audio" => value.is_boolean(),
-        "audio_vram_gib" => value.as_f64().is_some_and(|n| n > 0.0),
+        "audio_vram_gib" | "gpu_memory_utilization" => value.as_f64().is_some_and(|n| n > 0.0),
+        "kv_cache_memory_bytes" => value.as_u64().is_some_and(|n| n > 0),
         _ => bail!("Unknown launch choice {name}"),
     };
     if !valid {
@@ -293,8 +273,6 @@ mod tests {
         let launch = json!({"mode": "manual", "model": "flash", "loop_depth": 2, "staged": false});
         let mut saved = json!({"launch": launch, "models": "music", "unrelated": true});
         saved["launch"]["retired"] = true.into();
-        saved["launch"]["kv_cache_memory_bytes"] = 1024.into();
-        saved["launch"]["gpu_memory_utilization"] = 0.5.into();
         saved["pending_model"] = json!({
             "previous": {"launch": saved["launch"]},
             "requested": {"launch": saved["launch"]}
@@ -310,8 +288,9 @@ mod tests {
     #[test]
     fn every_manual_choice_survives_a_round_trip() {
         let launch = json!({
-            "mode": "manual", "loop_depth": 3, "precision": "int8", "staged": true,
+            "mode": "manual", "loop_depth": 3, "precision": "mxfp8", "staged": true,
             "low_vram": true, "split_vocab": false, "decoder_half": true, "audio_vram_gib": 4,
+            "kv_cache_memory_bytes": 536870912_u64, "gpu_memory_utilization": 0.3,
             "with_drafter": false, "compile_audio": true,
         });
         let text = serde_json::to_string(&checked_launch(&launch).unwrap()).unwrap();
@@ -323,7 +302,7 @@ mod tests {
 
     #[test]
     fn every_documented_precision_is_accepted() {
-        for name in ["bf16", "int8", "int4"] {
+        for name in ["bf16", "int8", "int4", "fp8", "mxfp8"] {
             let launch = json!({"mode": "manual", "precision": name});
             assert_eq!(checked_launch(&launch).unwrap(), launch, "{name}");
         }
@@ -335,7 +314,7 @@ mod tests {
             let message = refusal(json!({"mode": "manual", "precision": wrong}));
             assert_eq!(
                 message,
-                format!("Unknown precision {wrong}; use one of bf16, int8, int4")
+                format!("Unknown precision {wrong}; use one of bf16, int8, int4, fp8, mxfp8")
             );
         }
     }
@@ -382,7 +361,7 @@ mod tests {
         );
         assert_eq!(
             refusal(json!({"mode": "manual", "kv_cache_memory_bytes": -1})),
-            "Unknown launch choice kv_cache_memory_bytes"
+            "Invalid value for kv_cache_memory_bytes"
         );
         assert_eq!(
             refusal(json!({"mode": "auto", "loop_depth": 4})),

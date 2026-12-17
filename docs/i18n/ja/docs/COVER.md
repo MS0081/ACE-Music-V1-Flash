@@ -18,14 +18,24 @@
 
 ここからは、同じ操作をコマンドラインで行う方法を説明します。
 
-**1. SheetSage2 を準備します。** M1-Music は内蔵 Python 3.13、TorchAudio と MIDI の固定依存関係を使用します。[SheetSage2](https://huggingface.co/m-a-p/SheetSage2) と [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) へのアクセスを取得し、セットアップ画面で選択してください。重みのライセンスは CC BY-NC 4.0（非商用）です。
+**1. SheetSage2 をインストールして、曲を楽譜に変換します。** [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) は、ご自身でダウンロードして実行してください。このリポジトリには含まれていません。Hugging Face 上の SheetSage2 のリポジトリと、そのエンコーダーである [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) へのアクセス権（合計約 2.7 GB）、Python 3.10 または 3.11、FFmpeg が必要です。重みのライセンスは CC BY-NC 4.0（非商用）です。専用のフォルダーを用意し、画面で想定されている次の構成にしてください。
 
 ```sh
-acemusic setup --sheetsage2
-acemusic sheetsage2 /path/to/models/sheetsage2
+mkdir sheetsage2 && cd sheetsage2
+hf download m-a-p/SheetSage2 --local-dir SheetSage2
+hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong
+python3.11 -m venv .venv
+.venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt
+.venv/bin/python SheetSage2/infer.py song.mp3 --output cover-score
 ```
 
-固定されたモデルファイルが必要です。別の Python、仮想環境、pip による個別インストールや FFmpeg は不要です。固定済みの全モデル重みを使用し、M1 Mac mini（MPS）で8秒の合成音声の採譜に成功しました。長い曲の精度を保証するものではありません。採譜中は生成モデルを一時解放し、終了後に復元するため、準備完了までお待ちください。生成前に楽譜を確認してください。
+Windows では、対応する手順は `py -3.11 -m venv .venv`、`.venv\Scripts\pip install ...`、`.venv\Scripts\python SheetSage2\infer.py ...` です。
+
+サービスはこの環境で、曲ごとに 1 つのプロセスを起動して SheetSage2 を実行します（`acemusic/cover/sheetsage2_runner.py`）。そのため、SheetSage2 の依存パッケージがこのパッケージの依存関係と混ざることはありません。GPU で実行する場合、音楽モデルが使う分とは別にメモリが必要です。SheetSage2 自体の測定では、H100 でのピーク使用量は約 6 GB です。
+
+NVIDIA では、SheetSage2 のモデルカードに従って、PyTorch を CUDA 用のインデックスからインストールしてください。Mac では PyPI の PyTorch が使え、`--device mps` を指定すると GPU を使用します。M5 Max での測定では、読み込みに 3～23 秒かかった後、60 秒の曲の処理に Metal で 9～11 秒、CPU で 23 秒かかりました。どちらも同じ楽譜が得られました（FFmpeg は Homebrew の 7.0 を使用）。
+
+上記のフルモードでは、モデルの学習に使われた形式の楽譜を出力します。ボーカルの声部と器楽の声部に、コード名が付いた形式です。このモデルで生成した曲を採譜したところ、ボーカルの 31 小節中 30 小節で生成時の楽譜が再現されました。`--melody-only` を指定するとコードが省かれ、伴奏の自由度が高くなります。曲を聴きながら楽譜を確認してください。採譜の誤りはカバーにも引き継がれます。
 
 **2. カバーを生成します。** `cover-score/score.abc` を使います。
 

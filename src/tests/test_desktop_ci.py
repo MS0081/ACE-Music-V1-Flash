@@ -7,41 +7,24 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.build_desktop import engine_package, m1_bundle_plan
-from tools.plan_desktop_ci import build_matrix, FULL, PACKAGES
-
-
-class M1DMGPlanTest(unittest.TestCase):
-    def test_macos_default_and_explicit_dmg_use_family_packager(self):
-        target = "aarch64-apple-darwin"
-        for choice in (None, "dmg", "app,dmg", "all"):
-            with self.subTest(choice=choice):
-                self.assertEqual(m1_bundle_plan(target, choice), ("app", True))
-
-    def test_app_only_and_compile_only_do_not_make_dmg(self):
-        target = "aarch64-apple-darwin"
-        self.assertEqual(m1_bundle_plan(target, "app"), ("app", False))
-        self.assertEqual(m1_bundle_plan(target, "dmg", True), (None, False))
-
-    def test_non_mac_and_non_dmg_packaging_rejected(self):
-        for target, bundles in (("x86_64-unknown-linux-gnu", "deb,rpm"), ("x86_64-pc-windows-msvc", "nsis"), ("x86_64-apple-darwin", "dmg"), ("aarch64-apple-darwin", "msi"), ("aarch64-apple-darwin", "dmg,appimage")):
-            with self.subTest(target=target, bundles=bundles), self.assertRaises(ValueError):
-                m1_bundle_plan(target, bundles)
+from tools.build_desktop import engine_package
+from tools.plan_desktop_ci import build_matrix, FULL
 
 
 class EnginePackageTest(unittest.TestCase):
-    def test_only_apple_silicon_metal_engine_is_packaged(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            (root / "audiocpp_server").write_bytes(b"engine")
-            for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-apple-darwin"):
-                with self.subTest(target=target), self.assertRaises(ValueError):
-                    engine_package(root, root / "out", "bundled", target)
-            self.assertFalse((root / "out").exists())
-            path = engine_package(root, root / "out", "bundled", "aarch64-apple-darwin")
-            data = json.loads(path.read_text())
-            self.assertEqual(data["url"], "bundled:engine.gz")
-            self.assertEqual(gzip.decompress((path.parent / f"audio-metal-arm64-{data['sha256']}.gz").read_bytes()), b"engine")
+    def test_trial_engines_are_portable_and_target_specific(self):
+        for target, platform, suffix in (
+            ("x86_64-unknown-linux-gnu", "linux", ""),
+            ("x86_64-pc-windows-msvc", "windows", ".exe"),
+        ):
+            with self.subTest(target=target), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                (root / ("audiocpp_server" + suffix)).write_bytes(b"engine")
+                path = engine_package(root, root / "out", "bundled", target)
+                manifest = json.loads(path.read_text())
+                self.assertEqual(manifest["url"], "bundled:engine.gz")
+                archive = path.parent / f"audio-cpu-{platform}-x64-{manifest['sha256']}.gz"
+                self.assertEqual(gzip.decompress(archive.read_bytes()), b"engine")
 
     def test_local_and_release_catalog_reference_the_same_independent_engine(self):
         with TemporaryDirectory() as tmp:
@@ -72,8 +55,8 @@ def pull_request(*paths):
 class DesktopCI(unittest.TestCase):
     def test_docs_and_launcher(self):
         self.assertEqual(pull_request("README.md", "docs/site/index.html"), {})
-        self.assertEqual(pull_request("src/desktop/launcher/strings.js"), {"macos": {"check-desktop"}})
-        self.assertEqual(pull_request("src/tests/web/launch.test.cjs"), {"macos": {"check-desktop"}})
+        self.assertEqual(pull_request("src/desktop/launcher/strings.js"), {"linux": {"check-desktop"}})
+        self.assertEqual(pull_request("src/tests/web/launch.test.cjs"), {"linux": {"check-desktop"}})
 
     def test_embedded_inputs_check_both_native_consumers(self):
         for path in (
@@ -87,41 +70,46 @@ class DesktopCI(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 tasks = pull_request(path)
-                self.assertEqual(set(tasks), {"macos"})
+                self.assertEqual(set(tasks), {"linux", "macos", "windows"})
                 self.assertTrue(all(row == {"check-cli", "check-desktop"} for row in tasks.values()))
 
     def test_installers_alone_and_in_a_mixed_change(self):
-        self.assertEqual(pull_request("src/tools/install.ps1"), {})
+        self.assertEqual(pull_request("src/tools/install.ps1"), {"windows": {"test-installer"}})
         tasks = pull_request("src/tools/install.sh", "src/desktop/src-tauri/src/main.rs")
-        self.assertEqual(tasks, {"macos": {"check-desktop", "test-installer"}})
+        self.assertEqual(tasks["linux"], {"check-desktop", "test-installer"})
+        self.assertEqual(tasks["macos"], tasks["linux"])
+        self.assertEqual(tasks["windows"], {"check-desktop"})
 
-    def test_build_changes_run_checks_without_automatic_packaging(self):
-        for path in ("src/tools/build_desktop.py", "src/tools/audiocpp/install.py"):
-            self.assertEqual(pull_request(path), {"macos": {"check-desktop"}})
-        self.assertEqual(pull_request(".github/workflows/desktop.yml"), {"macos": FULL - PACKAGES})
-        rows = build_matrix("push", {}, "refs/heads/M1-music", ["src/tools/build_m1_runtime.py"])["include"]
-        self.assertEqual(rows[0]["tasks"], ["check-desktop"])
-        self.assertEqual(build_matrix("workflow_dispatch", {"inputs": {"product": "desktop"}}, "refs/heads/main")["include"], [])
+    def test_build_changes_exercise_packaging(self):
+        self.assertTrue(
+            all("package-desktop" in tasks for tasks in pull_request("src/tools/build_desktop.py").values())
+        )
+        self.assertTrue(all("package-desktop" in tasks for tasks in pull_request("src/tools/audiocpp/install.py").values()))
+        self.assertTrue(all(tasks == FULL for tasks in pull_request(".github/workflows/desktop.yml").values()))
 
     def test_platform_specific_changes(self):
-        self.assertEqual(pull_request("src/crates/acemusic/src/daemon/windows_job.rs"), {})
-        self.assertEqual(pull_request("src/desktop/src-tauri/tauri.linux.conf.json"), {})
-        for path in ("src/tools/build_m1_runtime.py", "src/tools/package_m1_dmg.sh", "src/tests/test_m1_runtime.py"):
-            self.assertEqual(pull_request(path), {"macos": {"check-desktop"}})
+        tasks = pull_request("src/crates/acemusic/src/daemon/windows_job.rs")
+        self.assertEqual(tasks, {"windows": {"check-cli", "check-desktop"}})
+        tasks = pull_request("src/desktop/src-tauri/tauri.linux.conf.json")
+        self.assertEqual(tasks, {"linux": {"check-desktop", "package-desktop"}})
 
     def test_manual_cli_has_no_desktop_steps(self):
-        event = {"inputs": {"product": "cli"}}
-        rows = build_matrix("workflow_dispatch", event, "refs/heads/M1-music")["include"]
+        event = {"inputs": {"platform": "windows", "product": "cli"}}
+        rows = build_matrix("workflow_dispatch", event, "refs/heads/main")["include"]
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["platform"], "macos")
+        self.assertEqual(rows[0]["platform"], "windows")
         self.assertEqual(rows[0]["tasks"], ["package-cli"])
 
-    def test_manual_and_tag_plans_never_schedule_non_mac_formats(self):
-        for platform in ("windows", "linux"):
-            event = {"inputs": {"platform": platform, "product": "desktop"}}
-            self.assertEqual(build_matrix("workflow_dispatch", event, "refs/heads/M1-music")["include"], [])
-        row = build_matrix("workflow_dispatch", {"inputs": {"product": "desktop", "full_formats": "true", "offline_webview": "true"}}, "refs/heads/M1-music")["include"][0]
-        self.assertEqual((row["target"], row["os"], row["bundles"], row["offline"]), ("aarch64-apple-darwin", "macos-26", "dmg", False))
+    def test_manual_trial_and_tag_formats(self):
+        event = {"inputs": {"platform": "windows", "product": "desktop"}}
+        trial = build_matrix("workflow_dispatch", event, "refs/heads/main")["include"][0]
+        self.assertEqual(trial["bundles"], "nsis")
+        self.assertFalse(trial["offline"])
+        event["inputs"].update(offline_webview="true", full_formats="true")
+        offline = build_matrix("workflow_dispatch", event, "refs/heads/main")["include"][0]
+        self.assertTrue(offline["offline"])
+        self.assertEqual(offline["bundles"], "nsis,msi")
         rows = build_matrix("push", {}, "refs/tags/v1")["include"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(set(rows[0]["tasks"]), FULL - PACKAGES)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(set(row["tasks"]) == FULL for row in rows))
+        self.assertTrue(next(row["offline"] for row in rows if row["platform"] == "windows"))

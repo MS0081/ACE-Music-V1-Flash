@@ -88,16 +88,22 @@ class NativePipeline(WholeSong):
     backend = "pytorch"
 
     def __init__(self, args):
+        from ...host.accelerator import enable_gpu_compatibility
+
+        enable_gpu_compatibility()
         root = args.models / "yue2"
         load_yue2(root)
         import torch
         from yue2.pipeline import YuE2Pipeline
         from yue2.protocol import GenerationConfig
 
-        from ...host.accelerator import select_device
-
-        device = str(select_device(args.audio_device))
+        device = args.audio_device or "auto"
+        cuda = torch.cuda.is_available() if device == "auto" else device.split(":")[0] == "cuda"
+        # YuE2 0.1.5's CUDA graph checks the ATen schema, which is present even
+        # on builds without the kernel. Eager decoding uses SDPA on the same GPU.
         backend = "torch"
+        if cuda and not torch.backends.cuda.is_flash_attention_available():
+            backend = "torch-eager"
 
         self.pipe = YuE2Pipeline(
             root,

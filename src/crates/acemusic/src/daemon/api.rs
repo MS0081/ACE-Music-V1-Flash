@@ -178,8 +178,8 @@ async fn handler(State(app): State<Arc<App>>, request: Request) -> Response {
     let limit = if path == "/api/library/upload" {
         300_000_000
     } else if path.ends_with("/cover") {
-        // Cover images are buffered in memory. Keep even concurrent requests bounded.
-        16_000_000
+        // The cover route takes images of any size.
+        usize::MAX
     } else {
         64_000
     };
@@ -311,7 +311,7 @@ fn dispatch(
         }
         ("POST", "/api/model/wake") => {
             let _admission = app.admission.lock().unwrap();
-            if app.transcription_active() || app.profiles.lock().unwrap().active() || app.closing.load(Ordering::Acquire) {
+            if app.profiles.lock().unwrap().active() || app.closing.load(Ordering::Acquire) {
                 bail!("Model device is busy");
             }
             if app.info.lock().unwrap()["readiness"] == "cold" {
@@ -407,7 +407,7 @@ fn dispatch(
         }
         // Lets a client tell this service from another program on the same port.
         ("GET", "/api/identity") => {
-            json!({"service": "acemusic", "version": env!("CARGO_PKG_VERSION"), "product": "m1-music", "instance": acemusic::m1_paths::instance()})
+            json!({"service": "acemusic", "version": env!("CARGO_PKG_VERSION")})
         }
         ("GET", "/api/service/config") => {
             // Keep /api/info's existing contract intact. This read-only endpoint
@@ -445,9 +445,19 @@ fn dispatch(
             return Ok(reply);
         }
         ("GET", "/api/settings") => app.settings.lock().unwrap().clone(),
-        // Legacy desktop clients may still query this route. The keep-running
-        // feature is retired: no request or previously saved flag can enable it.
-        ("GET" | "POST", "/api/desktop") => json!({"close_to_tray": false}),
+        // Choices of the desktop client, which reads them from the settings file itself.
+        // Saving them does not restart the service.
+        ("GET", "/api/desktop") => {
+            json!({"close_to_tray": acemusic::settings::read()["close_to_tray"] == true})
+        }
+        ("POST", "/api/desktop") => {
+            let close_to_tray = data
+                .get("close_to_tray")
+                .and_then(Value::as_bool)
+                .context("close_to_tray must be true or false")?;
+            acemusic::settings::merge(&json!({ "close_to_tray": close_to_tray }))?;
+            json!({ "close_to_tray": close_to_tray })
+        }
         // Whether a newer release is published (acemusic::update). GET does not ask the
         // network; POST saves `auto` and `skip`, and with `check: true` asks now.
         ("GET", "/api/update") => acemusic::update::status(),
@@ -461,9 +471,6 @@ fn dispatch(
         }
         ("POST", "/api/settings") => {
             let _admission = app.admission.lock().unwrap();
-            if app.transcription_active() {
-                bail!("A song is being transcribed; wait until it finishes");
-            }
             if app.profiles.lock().unwrap().active() {
                 bail!("A performance profile is running");
             }
@@ -661,9 +668,6 @@ fn dispatch(
             )?
         }
         ("GET", "/api/cover") | ("POST", "/api/cover/setup") => {
-            if app.transcription_active() {
-                bail!("A song is being transcribed; wait until it finishes");
-            }
             let saved = saved_settings();
             let folder = if method == "POST" {
                 data["folder"].as_str()
@@ -951,21 +955,29 @@ fn session_route(
             let saved = saved_settings();
             let folder = saved["sheetsage2"].as_str().unwrap_or("");
             // A generated score can be read without installing transcription dependencies.
-            if let Some(abc) = saved_score(app, id)? {
+            let mut score = None;
+            let mut since = 0;
+            loop {
+                let events = app.store.lock().unwrap().events(id, since)?;
+                if events.is_empty() {
+                    break;
+                }
+                for event in events {
+                    since = event["seq"].as_u64().unwrap_or(since + 1);
+                    if matches!(event["event"].as_str(), Some("abc" | "abc_final")) {
+                        score = event["text"].as_str().map(String::from);
+                    }
+                }
+            }
+            if let Some(abc) = score {
                 json!({
                     "abc": abc.trim(),
                     "source": "song",
                     "seconds": job.samples as f64 / 48000.0,
                 })
             } else {
-                let (_lease, job) = app.begin_transcription(id)?;
-                // Another client may have finished transcribing between the first read
-                // and acquisition of the exclusive lease.
-                if let Some(abc) = saved_score(app, id)? {
-                    return Reply::json(json!({
-                        "abc": abc.trim(), "source": "song",
-                        "seconds": job.samples as f64 / 48000.0,
-                    }));
+                if !matches!(job.status.as_str(), "complete" | "stopped") || job.samples == 0 {
+                    bail!("Wait until the song has finished");
                 }
                 if folder.is_empty()
                     || app
@@ -1001,23 +1013,6 @@ fn session_route(
         _ => bail!("Not found"),
     };
     Reply::json(json)
-}
-
-fn saved_score(app: &App, id: &str) -> Result<Option<String>> {
-    let mut score = None;
-    let mut since = 0;
-    loop {
-        let events = app.store.lock().unwrap().events(id, since)?;
-        if events.is_empty() {
-            return Ok(score);
-        }
-        for event in events {
-            since = event["seq"].as_u64().unwrap_or(since + 1);
-            if matches!(event["event"].as_str(), Some("abc" | "abc_final")) {
-                score = event["text"].as_str().map(String::from);
-            }
-        }
-    }
 }
 
 /// The same routes accepted by server.SESSION_PATH, shared with the loopback proxy.

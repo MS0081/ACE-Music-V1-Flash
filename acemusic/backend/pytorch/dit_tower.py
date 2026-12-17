@@ -1,5 +1,6 @@
 """Run the Flash text and diffusion towers with Transformers' Qwen3.5 layers."""
 
+from importlib.util import find_spec
 import inspect
 
 import torch
@@ -9,6 +10,7 @@ from transformers import Qwen3_5TextConfig
 from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
 from ...dit_refiner import MISSING_REFINER
+from ...host.accelerator import is_gpu_type
 
 
 def _implementation(function):
@@ -33,10 +35,80 @@ def kernel_name(function):
 
 
 def load_kernels(device):
-    """CPU and Metal use the reference PyTorch recurrence, not Triton."""
-    if device.type not in ("cpu", "mps"):
-        raise ValueError("M1-Music DiT requires a CPU or MPS device")
+    """Use the upstream GDN kernels for the requested execution device.
+
+    MUSA counts as a GPU here: causal-conv1d builds for it and flash-linear-attention's
+    Triton kernels compile for it, and ``host/accelerator`` adds ``musa`` to the device
+    list Transformers checks before dispatching to them. A device without a fused kernel
+    (the CPU, Metal) keeps the reference recurrence.
+
+    On MUSA the GDN is additionally capped to a chunk size fla computes correctly
+    (:func:`cap_gdn_chunk_size`).
+    """
+    if is_gpu_type(device.type):
+        cap_gdn_chunk_size(device)
+        return qwen.causal_conv1d_fn, getattr(qwen, "chunk_gated_delta_rule", None) or qwen.torch_chunk_gated_delta_rule
     return None, qwen.torch_chunk_gated_delta_rule
+
+
+#: The chunk size fla's GDN computes correctly on Moore Threads GPUs.
+MUSA_GDN_CHUNK_SIZE = 16
+
+#: The chunk size this process has capped the GDN to; ``None`` until it is installed.
+_gdn_chunk_size = None
+
+
+def _fla_delta_rule():
+    """fla's chunked delta rule, bypassing Transformers' keyword-filtering wrapper."""
+    try:
+        from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+    except Exception:
+        # Without fla the wrapper's own torch fallback runs; it is exact at every size.
+        return None
+    return chunk_gated_delta_rule
+
+
+def cap_gdn_chunk_size(device):
+    """Keep fla's GDN on the chunk size it computes correctly on this device.
+
+    fla 0.6.1's chunked delta rule on Moore Threads reproduces the delta-rule recurrence to
+    0.14% with 16-token chunks, but is off by 12%, 23% and 27% with 32 and 64 as the
+    forgetting gate weakens (``g`` below about -0.01). Only those two sizes take the fused
+    hierarchical triangular solve, and a trained model's gate sits in that weak-decay
+    regime, so the default of 64 makes every text condition and every DiT window wrong.
+    16-token chunks are also no slower here (0.83 s against 0.93 s for one 768-frame
+    window on an MTT S5000), so the cap costs nothing.
+
+    Transformers' Qwen3.5 layer calls the module-level ``torch_chunk_gated_delta_rule``,
+    and that hub-kernel wrapper drops ``chunk_size`` while it filters keyword arguments
+    against fla's ``(*args, **kwargs)`` signature. The replacement therefore calls fla
+    directly for tensors on this device and defers to the original wrapper otherwise, so
+    host tensors keep its torch fallback. Installed once per process; returns the chunk
+    size in force, or None when this device keeps fla's default.
+    """
+    if device.type != "musa":
+        return None
+    global _gdn_chunk_size
+    if _gdn_chunk_size is not None:
+        return _gdn_chunk_size
+    rule = _fla_delta_rule()
+    if rule is None:
+        return None
+    original = qwen.torch_chunk_gated_delta_rule
+
+    def capped(*args, **kwargs):
+        """Run the GDN with the capped chunk size on this device."""
+        tensors = [value for value in (*args, *kwargs.values()) if hasattr(value, "device")]
+        if not tensors or tensors[0].device.type != device.type:
+            return original(*args, **kwargs)
+        kwargs["chunk_size"] = MUSA_GDN_CHUNK_SIZE
+        return rule(*args, **kwargs)
+
+    capped.__name__ = f"chunk_gated_delta_rule_chunk{MUSA_GDN_CHUNK_SIZE}"
+    capped.__qualname__ = capped.__name__
+    qwen.torch_chunk_gated_delta_rule = capped
+    _gdn_chunk_size = MUSA_GDN_CHUNK_SIZE
+    return _gdn_chunk_size
 
 
 def _load_refiner_buffers(layers, state, bidirectional):
@@ -167,7 +239,8 @@ class Tower(nn.Module):
 
     def __init__(self, spec, state, norm, device, *, bidirectional, kernels):
         super().__init__()
-        attention = "sdpa"
+        # FlashAttention 2 is used when installed; PyTorch SDPA serves devices without it.
+        attention = "flash_attention_2" if is_gpu_type(device.type) and find_spec("flash_attn") else "sdpa"
         config = Qwen3_5TextConfig.from_dict(dict(spec), attn_implementation=attention)
         # The refiner read below attends on this same implementation.
         self.attention = getattr(config, "_attn_implementation", attention)

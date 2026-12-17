@@ -18,16 +18,24 @@
 
 本节其余部分介绍如何在命令行中完成同样的操作。
 
-**1. 安装 SheetSage2，将歌曲转成乐谱。** M1-Music 通过同一套内嵌 Python 3.13 运行 [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) 和 [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong)，共享兼容的 TorchAudio、MIDI 依赖。先获得 Hugging Face 两个仓库的访问权；权重采用 CC BY-NC 4.0（仅非商业），不随安装包分发。
-
-在应用 Setup 中选择 SheetSage2 和 MERT，或运行：
+**1. 安装 SheetSage2，将歌曲转成乐谱。** [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) 需要你自行下载和运行，本仓库不包含它。你需要有权访问 Hugging Face 上的 SheetSage2 仓库及其 [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) 编码器（两者合计约 2.7 GB），并安装 Python 3.10 或 3.11 和 FFmpeg。其权重采用 CC BY-NC 4.0 许可（仅限非商业用途）。请使用独立的文件夹，按页面要求组织目录：
 
 ```sh
-acemusic setup --sheetsage2
-acemusic sheetsage2 /path/to/models/sheetsage2
+mkdir sheetsage2 && cd sheetsage2
+hf download m-a-p/SheetSage2 --local-dir SheetSage2
+hf download m-a-p/MERT-v2-FullSong --local-dir MERT-v2-FullSong
+python3.11 -m venv .venv
+.venv/bin/pip install torch==2.8.0 torchaudio==2.8.0 -r SheetSage2/requirements.txt
+.venv/bin/python SheetSage2/infer.py song.mp3 --output cover-score
 ```
 
-模型文件必须与固定清单一致；无需额外 Python、虚拟环境、手动 pip 安装或 FFmpeg。完整锁定权重已在 M1 Mac mini（MPS）成功转谱 8 秒合成音频，并不保证长歌曲的转谱准确性。转谱期间先释放音乐生成模型，结束后自动恢复，待模型就绪再生成。Flash、YuE2 使用可编辑 ABC 乐谱；ACE-Step 1.5 无需 SheetSage2 即可使用音频翻唱。生成之前请检查乐谱。
+在 Windows 上，对应命令为 `py -3.11 -m venv .venv`、`.venv\Scripts\pip install ...` 和 `.venv\Scripts\python SheetSage2\infer.py ...`。
+
+服务会在该环境中运行 SheetSage2，每首歌使用一个进程（`acemusic/cover/sheetsage2_runner.py`），因此它的依赖与本软件包的依赖相互隔离。在 GPU 上运行时，除了音乐模型占用的显存，还需要为它预留显存：据 SheetSage2 自身测量，在 H100 上的峰值约为 6 GB。
+
+使用 NVIDIA 显卡时，请按 SheetSage2 模型卡的说明，从 PyTorch 的 CUDA 源安装 PyTorch。在 Mac 上，从 PyPI 安装的 PyTorch 即可使用，通过 `--device mps` 启用 GPU：在 M5 Max 上，一首 60 秒的歌曲在加载 3 到 23 秒之后，在 Metal 上处理耗时 9 到 11 秒，在 CPU 上耗时 23 秒，两者得到的乐谱相同（使用 Homebrew 安装的 FFmpeg 7.0）。
+
+上面的完整模式会输出与模型训练时相同的乐谱格式：一个人声声部、一个器乐声部，并带有和弦名称。将本模型生成的一首歌转成乐谱后，31 个人声小节中有 30 个还原了原始乐谱。`--melody-only` 会省略和弦，让伴奏有更多发挥空间。检查乐谱时请一边听原曲：转谱错误也会带入翻唱。
 
 **2. 生成翻唱**，使用 `cover-score/score.abc`：
 

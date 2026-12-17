@@ -2,8 +2,6 @@
 
 # モデルと常駐サービス
 
-> **M1-Music:** 本文は上流の旧プラットフォーム資料です。本製品は Apple Silicon/macOS、MLX、PyTorch MPS/CPU、Transformers、Metal C++ に対応します。現行 [CLI リファレンス](cli.md) と [Mac インストールガイド](../../../docs/INSTALL.md) を優先してください。CUDA、ROCm、vLLM、nano-vLLM、FP8 の旧オプションは非対応です。アプリは単一の組み込み Python 3.13 を使用します。
-
 [English](../../../../../../skills/acemusic/references/service.md) · [简体中文](../../../../zh/skills/acemusic/references/service.md) · 日本語 · [한국어](../../../../ko/skills/acemusic/references/service.md)
 
 重みの選択、精度やバックエンドの変更、サービスの起動と停止、起動時の問題の診断には、このガイドを参照してください。ネイティブ実行ファイルは、HTTP、キュー、タスク状態、ライブラリ、プロセス監視を担う Rust サービスを実行します。モデルの実行、ハイパーパラメーター、計算チェックポイントは引き続き Python が扱います。ネイティブ実行ファイルは別途インストールしてください。Python パッケージには推論コードが含まれており、Rust のビルドには依存しません。Apple silicon のデフォルトは MLX です。推論バックエンドに変更はありません。

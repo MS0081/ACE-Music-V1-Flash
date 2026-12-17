@@ -1,5 +1,3 @@
-> **M1-Music 产品分支（仅 macOS ARM64）：** 正式发行仍在验收中。使用应用内嵌 Python 3.13；以下为上游 ACE 参考文档，Linux、Windows、CUDA、ROCm、MUSA、vLLM 安装与运行命令不适用于本产品。请勿按以下指令安装额外环境。
-
 <p align="center"><img src="../../images/flash-logo.jpg" alt="ACE Music v1 Flash" width="160"></p>
 <h1 align="center">ACE Music V1 Flash</h1>
 <h3 align="center">Loop Is All You Need for SOTA Music Generation</h3>
@@ -177,6 +175,7 @@ npx skills add ACE-Music/ACE-Music-V1-Flash
 | --- | --- |
 | [安装与模型](docs/INSTALL.md) | 各类电脑与精度选项、8 GB 模式、从源码安装、模型存放位置 |
 | [可选的 audio.cpp 后端](docs/AUDIOCPP.md) | 按任务使用本地 GGUF 模型，安装、更新和回退推理后端 |
+| [摩尔线程 GPU](docs/MUSA.md) | 手动准备 MUSA 环境：PyTorch、vLLM 与 MATE，以及这张卡支持的精度 |
 | [命令行](docs/CLI.md)与[命令参考](skills/acemusic/references/cli.md) | 按任务介绍所有命令，并列出全部选项 |
 | [应用指南](docs/APP.md)与[桌面客户端](docs/desktop.md) | 网页和桌面应用：生成、编辑和翻唱歌曲，以及曲库和设置 |
 | [HTTP API](docs/API.md) | 服务接受的所有请求及示例 |
@@ -185,6 +184,7 @@ npx skills add ACE-Music/ACE-Music-V1-Flash
 | [工作原理](docs/HOW_IT_WORKS.md) | 三个模型、循环 Transformer、流式生成 |
 | [评测结果](docs/RESULTS.md)与[结果复现](docs/REPRODUCE.md) | 全部质量与速度表格、YuE2 论文中的数据行、提示词、随机种子和评分工具 |
 | [为你的电脑测速](docs/PROFILE.md) | `acemusic profile` 的用法与结果解读 |
+| [海光 DCU](docs/HYGON_DCU.md) | 手动准备 DTK 环境：PyTorch、Triton 与 vLLM，以及这张卡支持的精度 |
 | [开发](docs/DEVELOPMENT.md) | 从源码构建、目录结构、测试和内部接口 |
 | [致谢与第三方代码](docs/ACKNOWLEDGEMENTS.md) | 本模型所依托的工作，以及所含代码的许可证 |
 
